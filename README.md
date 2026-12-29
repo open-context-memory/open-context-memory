@@ -4,6 +4,87 @@
 
 面向小规模自托管的 Agent Memory 兼容服务。使用 Python 3.12。REST 与 MCP 共享身份、会话、知识图和文件处理队列。设计及证据见 [spec](spec_agent_memory.md)。本项目独立实现，未获官方兼容认证。
 
+## Docker Quickstart
+
+需要 Git 和 Docker Compose v2（支持 `--wait`）。默认使用 SQLite 和离线检索，无需配置模型。已有服务可直接[选择连接方式](#连接方式)。
+
+```bash
+git clone https://github.com/open-context-memory/open-context-memory.git
+cd open-context-memory
+./quickstart.sh
+```
+
+看到 `Recall OK: The launch codename is Kingfisher.` 即表示写入和检索成功。打开 [本地服务](http://127.0.0.1:18120/) 可以注册个人账号。只想试用演示数据时，无需注册。
+
+### 连接方式
+
+**REST 和 MCP 是接口，API Key 和 OAuth 用来授权。** 按使用场景选择一种方式即可。
+
+| 使用场景 | 接口与授权 | 从这里开始 |
+| --- | --- | --- |
+| 用 Codex 访问个人记忆 | MCP + OAuth 授权码（PKCE） | [用浏览器授权](#用浏览器授权) |
+| 在 SSH 终端使用 Codex，想用手机确认 | MCP + OAuth 设备码 | [用设备码登录终端](#用设备码登录终端) |
+| 用脚本或后端服务读写记忆 | REST + API Key | [用 curl 检索](#rest-快速验证) |
+| 给 MCP 客户端配置固定密钥 | MCP + API Key | [用 Codex 连接](#mcp-快速验证) · [通用 JSON 配置](#客户端) |
+| 开发让用户自行授权的应用 | REST 或 MCP + OAuth 授权码（PKCE） | [注册、授权与撤销](#oauth-授权与撤销) |
+
+**想让不同客户端看到同一份记忆？** 请使用同一用户和同一 Context。演示密钥访问 `demo / quickstart`，OAuth 访问网页账号的 `default`，所以登录后查不到演示用的 Kingfisher。要让脚本和 Codex 共享个人记忆，请在同一网页账号的「访问管理」中取得 API Key，在脚本环境中设置 `SURREAL_MEMORY_API_KEY` 和 `SURREAL_MEMORY_CONTEXT_ID=default`，不要再加载演示凭据。
+
+OAuth 令牌只适用于授权时指定的资源（`/mcp` 或 `/api/v1`），设备码仅支持 `/mcp`。
+
+### REST 快速验证
+
+在项目目录加载演示凭据，检索刚才写入的记忆。返回的 `hits` 中应包含 Kingfisher。
+
+```bash
+. ./.quickstart.env
+curl -fsS "$SURREAL_MEMORY_URL/api/v1/$SURREAL_MEMORY_CONTEXT_ID/query" \
+  -H "Authorization: Bearer $SURREAL_MEMORY_API_KEY" \
+  --json '{"query":"Kingfisher","mode":"bm25"}'
+```
+
+### MCP 快速验证
+
+使用演示密钥连接 Codex，无需执行 OAuth 登录。在项目目录运行以下命令，之后每次启动 Codex 前都要在当前终端加载凭据。
+
+```bash
+. ./.quickstart.env
+codex mcp add memory-demo --url "$SURREAL_MEMORY_URL/mcp" \
+  --bearer-token-env-var SURREAL_MEMORY_API_KEY
+codex
+```
+
+添加服务只需一次。在 Codex 中试着说「请用 memory-demo 的 recall 工具搜索 Kingfisher」，应能查到 `The launch codename is Kingfisher.`。
+
+## Codex MCP 登录
+
+若只需要个人账号，可在项目目录直接运行 `docker compose up -d --build --wait memory` 启动服务，跳过演示数据。安装 Codex CLI，打开 [本地服务](http://127.0.0.1:18120/) 注册或登录。服务没有默认账号，注册时需设置 8 至 256 个字符的密码。以下两种 OAuth 流程任选一种。
+
+### 用浏览器授权
+
+```bash
+codex mcp add memory --url http://127.0.0.1:18120/mcp
+```
+
+如果添加时未自动登录，执行 `codex mcp login memory`。核对浏览器中的回调地址和资源后按需授权，默认请求读取和写入。授权后运行 `codex mcp list` 查看配置。
+
+需要只读时用 `codex mcp login memory --scopes memory:read`。退出本地登录用 `codex mcp logout memory`，服务端撤销请到网页「已授权应用」。
+
+[Codex CLI](https://developers.openai.com/codex/mcp/) 支持 `codex mcp login memory --no-browser` 时，也可以在另一台机器打开命令给出的网址，授权后把完整回调网址粘回终端。即使回调页无法加载也可以复制地址栏内容。回调含一次性授权码，请勿分享。
+
+### 用设备码登录终端
+
+终端没有浏览器时，可用项目自带的 [设备码助手](device_login.py)。安装 uv，在项目目录运行以下命令。先将两处域名换成终端和手机都能访问的 [HTTPS 服务地址](#oauth-授权与撤销)。第一条命令只需执行一次。
+
+```bash
+codex mcp add memory-device --url https://memory.example.org/mcp --bearer-token-env-var OCM_MCP_TOKEN
+uv run python device_login.py --url https://memory.example.org --run codex
+```
+
+在手机或电脑浏览器打开终端显示的 `/device` 地址，登录并输入自己终端上的 8 位短码，核对应用名、设备码、访问资源与权限。批准后助手自动启动 Codex，无需粘贴回调网址。短码 10 分钟内有效。只在本机使用时，将示例的 `https://memory.example.org` 换成 `http://127.0.0.1:18120`。手机上的回环地址指向手机本身。
+
+助手通过 `OCM_MCP_TOKEN` 将访问令牌传给指定命令，不在磁盘保存凭证。访问令牌最长有效 1 小时，过期后重新运行助手。每次运行会注册独立客户端，在「已授权应用」可逐个撤销。设备码登录无需执行 `codex mcp login`。
+
 ## 浏览器账号
 
 启动后打开 http://127.0.0.1:18120/ 。注册使用邮箱和两次密码，无邮件验证。邮箱仅作账号名。每个账号自动创建独立用户，Context 为 default，浏览器密钥为 writer。登录后可显示、复制或轮换密钥。轮换后旧密钥立即失效，其他独立密钥不变。浏览器会话持续 12 小时。
@@ -28,18 +109,9 @@ unset MEMORY_MODEL_KEY
 
 抽取请求使用 JSON 模式，聊天请求保持文本。浏览、筛选、删除无需模型在线。当前向量检索按请求计算候选向量。
 
-## Docker Quickstart
+## 管理演示环境
 
-只需要 Git 和带 Compose v2（支持 --wait）的 Docker。默认使用 SQLite 和离线检索。
-
-```bash
-git clone https://github.com/open-context-memory/open-context-memory.git
-cd open-context-memory
-./quickstart.sh
-. ./.quickstart.env
-```
-
-出现 `Recall OK: The launch codename is Kingfisher.` 表示验证成功。首次启动会为 demo 用户的 quickstart Context 创建 writer 密钥，三个客户端变量保存在本机 .quickstart.env（权限 600，已忽略）。重复运行复用该密钥和示例记忆。修改监听地址后同步修改凭据文件中的 URL。若删除了卷或撤销了密钥，请移走旧凭据文件，并使用下方手动签发流程。停止用 `docker compose down`，再次启动用 `docker compose up -d --wait`。
+首次启动会为 `demo / quickstart` 创建 writer 密钥，把三个客户端变量保存在本机 `.quickstart.env`（权限 600，已被 Git 忽略）。请勿分享此文件。重复运行会复用密钥和示例记忆。修改监听地址后同步更新文件中的 URL。若删除了卷或撤销了密钥，请移走旧凭据文件，按下方说明手动签发。停止用 `docker compose down`，再次启动用 `docker compose up -d --wait`。
 
 也可单独使用 Docker，以下与 Compose 二选一，数据卷独立。
 
@@ -74,35 +146,6 @@ curl -fsS -H "Authorization: Bearer $SURREAL_MEMORY_API_KEY" -F file=@README.md 
 ```
 
 POST /keys/{name}/rotate 返回新 key，旧键不能再发起请求。DELETE /keys/{name} 撤销。停机使用 docker compose down，保留 data 卷。升级前停机备份卷和外部数据库，回滚时恢复相同版本代码和对应快照。不要删除 data 卷，使用 SurrealDB 时密钥映射也在此卷。更改存储后端不会迁移旧记忆。
-
-## Codex MCP 登录
-
-先启动服务，例如在项目目录执行 `docker compose up -d --build --wait memory`。服务没有默认账号或密码。在登录页点「立即注册」，用邮箱和自设密码（8 至 256 个字符）创建账号。OAuth 使用该账号的 `default` 分区，与 quickstart 的 `demo` 数据分开。
-
-### 用浏览器授权
-
-```bash
-codex mcp add memory --url http://127.0.0.1:18120/mcp
-codex mcp login memory
-codex mcp list
-```
-
-如果添加时已自动打开浏览器并登录成功，可跳过第二条命令。核对回调地址和资源后按需授权，默认请求读取和写入。需要只读时用 `codex mcp login memory --scopes memory:read`。退出本地登录用 `codex mcp logout memory`，服务端撤销请到网页「已授权应用」。
-
-[Codex CLI](https://developers.openai.com/codex/mcp/) 支持 `codex mcp login memory --no-browser` 时，也可以在另一台机器打开命令给出的网址，授权后把完整回调网址粘回终端。即使回调页无法加载也可以复制地址栏内容。回调含一次性授权码，请勿分享。
-
-### 用设备码登录终端
-
-Codex CLI 0.180.0 的 `mcp login` 没有设备码选项。使用项目自带的 [设备码助手](device_login.py) 时，首次添加服务指定令牌环境变量，之后只需执行第二条命令。以下示例适用于终端和浏览器都能访问的 HTTPS 部署，使用前将两处域名改为实际地址。
-
-```bash
-codex mcp add memory-device --url https://memory.example.org/mcp --bearer-token-env-var OCM_MCP_TOKEN
-uv run python device_login.py --url https://memory.example.org --run codex
-```
-
-在手机或电脑浏览器打开终端显示的 `/device` 地址，登录并输入自己终端上的 8 位短码，核对应用名、设备码、访问资源与权限。批准后助手自动启动 Codex，无需粘贴回调网址。短码 10 分钟内有效。只在本机使用时，将示例的 `https://memory.example.org` 换成 `http://127.0.0.1:18120`。手机上的回环地址指向手机本身。
-
-助手通过 `OCM_MCP_TOKEN` 将访问令牌传给指定命令，不在磁盘保存凭证。访问令牌最长有效 1 小时，过期后重新运行助手。每次运行会注册独立客户端，在「已授权应用」可逐个撤销。两种方式任选其一，设备码配置无需再执行 `codex mcp login`。
 
 ## 客户端
 
