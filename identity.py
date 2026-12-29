@@ -17,12 +17,17 @@ TABLES = {
     "web_accounts": ("email uid salt verifier encrypted_key", 1),
     "web_sessions": ("digest uid expires", 1),
     "oauth_clients": ("id name redirects created", 1),
+    "oauth_devices": (
+        "digest user_digest client resource scopes expires interval next_poll handle gid",
+        1,
+    ),
     "oauth_pending": ("id client body expires", 1),
     "oauth_grants": ("id uid client resource redirect scopes created expires", 1),
     "oauth_tokens": ("digest gid kind expires challenge used", 1),
 }
 UNIQUE = {
     "keys": "digest",
+    "oauth_devices": "user_digest",
     "web_accounts": "uid",
     "oauth_grants": "uid,client,resource",
 }
@@ -62,7 +67,7 @@ class Local(Repository):
                     "BLOB"
                     if col in BINARY
                     else "INTEGER"
-                    if col in ("created", "expires", "used")
+                    if col in ("created", "expires", "used", "interval", "next_poll")
                     else "TEXT"
                 )
                 for col in cols

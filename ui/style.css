@@ -40,6 +40,11 @@ dialog div{display:flex;gap:24px;justify-content:flex-end}
 
 body:has(#dashboard:not([hidden]),#consent:not([hidden])) .art{height:110px}
 #address,#consent-account{margin-bottom:22px}
+#device-code,.device-target{font:600 20px ui-monospace,monospace;letter-spacing:.08em}
+#device-code{text-align:center;text-transform:uppercase}
+article .device-target{margin:12px 0;color:#ceb6ff}
+#device-form .primary{margin-top:0}
+#device-warning{color:#dfddea}
 nav,.actions,.chips{display:flex;gap:8px;align-items:center}
 nav{background:#111016;padding:4px;border:1px solid #302d3b;border-radius:13px;margin-bottom:24px}
 nav button{flex:1;min-height:40px;color:#aaa5bb;font-weight:550;border-radius:9px}

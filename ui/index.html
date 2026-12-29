@@ -73,14 +73,21 @@
 </div>
 </section>
 <section id="consent" hidden>
-<h1>授权应用访问</h1>
+<h1 id="consent-title">授权应用访问</h1>
 <p id="consent-account"></p>
+<form id="device-form" hidden>
+<label for="device-code">设备码</label>
+<div class="field"><input id="device-code" aria-describedby="device-note" placeholder="ABCD-EFGH" autocomplete="off" autocapitalize="characters" spellcheck="false" required></div>
+<p id="device-note" class="note">只输入自己终端上显示的 8 位设备码。不要使用他人发来的设备码。</p>
+<button class="primary" type="submit">核对设备码<i data-icon="arrow"></i></button>
+</form>
 <div id="consent-detail" hidden>
 <article>
 <h2 id="client-name" dir="auto"></h2>
 <small id="client-target"></small>
 <small id="client-resource"></small>
 </article>
+<p class="note" id="device-warning" hidden>请确认设备码与终端显示的一致。如果登录由他人发起，请拒绝。</p>
 <fieldset id="consent-scopes"><legend>允许此应用执行以下操作</legend></fieldset>
 <p class="note">只授权你信任的应用。登录后可在「已授权应用」中调整或撤销权限。</p>
 <div class="actions"><button id="deny">拒绝</button><button id="allow" class="primary">允许访问</button></div>

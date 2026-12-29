@@ -22,6 +22,7 @@ proof = (
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
+    monkeypatch.delenv("SURREALDB_URL", raising=False)
     monkeypatch.setenv("MEMORY_DB", str(tmp_path / "accounts.db"))
     monkeypatch.setenv("OCM_PUBLIC_URL", aud[:-4])
     monkeypatch.delenv("MEMORY_SECURE_COOKIE", raising=False)
@@ -62,6 +63,7 @@ def approve(c, p):
     response = c.post(url, json=body, headers=web)
     fields = parse_qs(urlsplit(response.json()["redirect"]).query)
     assert fields["state"] == ["example"]
+    assert fields["iss"] == [aud[:-4]]
     assert c.post(url, json=body, headers=web).status_code == 400
     return {
         "client_id": p["client_id"],
@@ -165,10 +167,9 @@ def test_invalid(setup):
         )
 
 
-def test_rest_and_mcp_scope_boundary(setup, monkeypatch):
+def test_rest_and_mcp_scope_boundary(setup):
     from service import app
 
-    monkeypatch.delenv("SURREALDB_URL", raising=False)
     browser, params = setup
     params["resource"] = aud[:-4] + "/api/v1"
     params["scope"] = "memory:read memory:forget"
@@ -205,3 +206,201 @@ def test_rest_and_mcp_scope_boundary(setup, monkeypatch):
             ).status_code
             == 403
         )
+
+
+def test_mcp_oauth_discovery_and_login(setup, monkeypatch):
+    from service import app
+
+    monkeypatch.delenv("MEMORY_EMBED_MODEL", raising=False)
+    browser, params = setup
+    base = aud[:-4]
+    with TestClient(app, base_url=base) as client:
+        headers = {"Accept": "application/json, text/event-stream"}
+
+        def rpc(method, params):
+            return client.post(
+                "/mcp",
+                headers=headers,
+                json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+            )
+
+        init = {
+            "protocolVersion": "2025-06-18",
+            "clientInfo": {"name": "test", "version": "1"},
+            "capabilities": {},
+        }
+        response = rpc("initialize", init)
+        assert response.status_code == 401
+        metadata_url = base + "/.well-known/oauth-protected-resource/mcp"
+        challenge = response.headers["www-authenticate"]
+        assert challenge.startswith("Bearer ")
+        assert 'scope="memory:read memory:write"' in challenge
+        assert f'resource_metadata="{metadata_url}"' in challenge
+        resource = client.get(metadata_url).json()
+        assert resource["resource"] == aud
+        assert resource["authorization_servers"] == [base]
+        server = client.get(base + "/.well-known/oauth-authorization-server").json()
+        assert server["issuer"] == base
+        assert server["device_authorization_endpoint"] == base + "/oauth/device/code"
+        assert client.get("/device").headers["content-type"].startswith("text/html")
+        assert server["authorization_endpoint"] == base + "/oauth/authorize"
+        assert "S256" in server["code_challenge_methods_supported"]
+
+        registered = client.post(
+            server["registration_endpoint"],
+            json={"redirect_uris": [redirect], "token_endpoint_auth_method": "none"},
+        )
+        assert registered.status_code == 201
+        params["client_id"] = registered.json()["client_id"]
+        grant = approve(browser, params)
+        pair = client.post(server["token_endpoint"], data=grant).json()
+        headers["Authorization"] = "Bearer " + pair["access_token"]
+        initialized = rpc("initialize", init).json()["result"]
+        assert "tools" in initialized["capabilities"]
+        call = {"name": "recall", "arguments": {"query": "test", "mode": "bm25"}}
+        result = rpc("tools/call", call).json()["result"]
+        assert result["structuredContent"]["hits"] == []
+
+        apps = browser.get("/account/apps", headers=web).json()["apps"]
+        assert browser.delete("/account/apps/" + apps[0]["id"], headers=web).is_success
+        assert rpc("tools/call", call).status_code == 401
+
+
+def test_codex_loopback_port(setup):
+    c, params = setup
+    registration = c.post(
+        "/oauth/register", json={"redirect_uris": ["http://127.0.0.1/callback"]}
+    )
+    params["client_id"] = registration.json()["client_id"]
+    for uri in (redirect + "/other", redirect.replace("127.0.0.1", "localhost")):
+        assert (
+            c.get("/oauth/authorize", params=params | {"redirect_uri": uri}).status_code
+            == 400
+        )
+    grant = approve(c, params)
+    changed = grant | {"redirect_uri": redirect.replace("43123", "43124")}
+    assert c.post("/oauth/token", data=changed).json()["error"] == "invalid_grant"
+    assert c.post("/oauth/token", data=grant).is_success
+
+
+@pytest.fixture
+def device(setup):
+    c, params = setup
+    metadata = c.get("/.well-known/oauth-authorization-server").json()
+    assert oauth.DEVICE_GRANT in metadata["grant_types_supported"]
+    registration = c.post(
+        metadata["registration_endpoint"],
+        json={
+            "client_name": "Terminal",
+            "grant_types": [oauth.DEVICE_GRANT, "refresh_token"],
+        },
+    ).json()
+    assert registration["redirect_uris"] == []
+    endpoint = metadata["device_authorization_endpoint"]
+    client = {"client_id": registration["client_id"], "resource": aud}
+    response = c.post(endpoint, data=client | {"scope": params["scope"]})
+    assert response.headers["cache-control"] == "no-store"
+    info = response.json()
+    assert info["verification_uri"] == aud[:-4] + "/device"
+    assert info["expires_in"] == 600 and info["interval"] == 5
+    poll = client | {
+        "grant_type": oauth.DEVICE_GRANT,
+        "device_code": info["device_code"],
+    }
+    return c, poll, {"user_code": info["user_code"].replace("-", "").lower()}
+
+
+lookup_url = "/account/device/lookup"
+confirm_url = "/account/device/confirm"
+
+
+def test_device_grant(device):
+    c, poll, code = device
+    assert c.post("/oauth/token", data=poll).json()["error"] == "authorization_pending"
+    assert c.post("/oauth/token", data=poll).json()["error"] == "slow_down"
+    assert c.post(lookup_url, json=code).status_code == 403
+    other = TestClient(c.app)
+    assert other.post(lookup_url, headers=web, json=code).status_code == 401
+    info = c.post(lookup_url, headers=web, json=code).json()
+    assert info["name"] == "Terminal" and info["resource"] == aud
+    assert info["scopes"] == ["memory:read", "memory:write"]
+    assert "device_code" not in info
+    confirm = {"allow": True, "scopes": ["memory:read"], "handle": info["handle"]}
+    assert other.post(
+        "/account/login",
+        headers=web,
+        json={"email": "test@example.net", "password": "test12345"},
+    ).is_success
+    assert other.post(confirm_url, headers=web, json=confirm).status_code == 400
+    excess = confirm | {"scopes": ["memory:read", "memory:forget"]}
+    assert c.post(confirm_url, headers=web, json=excess).status_code == 400
+    assert c.post(confirm_url, headers=web, json=confirm).is_success
+    assert c.post(confirm_url, headers=web, json=confirm).status_code == 400
+    assert c.post(lookup_url, headers=web, json=code).status_code == 400
+    for change, error in [
+        ({"device_code": code["user_code"]}, "invalid_grant"),
+        ({"client_id": "other"}, "invalid_grant"),
+        ({"resource": aud[:-4] + "/api/v1"}, "invalid_target"),
+    ]:
+        assert c.post("/oauth/token", data=poll | change).json()["error"] == error
+    pair = c.post("/oauth/token", data=poll).json()
+    assert pair["scope"] == "memory:read"
+    assert c.post("/oauth/token", data=poll).json()["error"] == "invalid_grant"
+    with pytest.raises(HTTPException):
+        oauth.resolve(pair["access_token"], {"path": "/api/v1/default/me"})
+    refresh = {
+        "grant_type": "refresh_token",
+        "client_id": poll["client_id"],
+        "resource": aud,
+        "refresh_token": pair["refresh_token"],
+    }
+    renewed = c.post("/oauth/token", data=refresh).json()
+    assert renewed["refresh_token"] != pair["refresh_token"]
+    token = renewed["access_token"]
+    assert oauth.resolve(token, {"path": "/mcp"})[2] == {"memory:read"}
+    app = c.get("/account/apps", headers=web).json()["apps"][0]
+    assert app["redirectUri"] == ""
+    assert c.delete("/account/apps/" + app["id"], headers=web).is_success
+    with pytest.raises(HTTPException):
+        oauth.resolve(token, {"path": "/mcp"})
+
+
+@pytest.mark.parametrize("decision", ["deny", "revoke", "expire"])
+def test_device_cannot_redeem(device, decision, monkeypatch):
+    c, poll, code = device
+    handle = c.post(lookup_url, headers=web, json=code).json()["handle"]
+    body = {"handle": handle, "allow": decision != "deny", "scopes": ["memory:read"]}
+    if decision == "expire":
+        future = oauth.time.time() + 601
+        monkeypatch.setattr(oauth.time, "time", lambda: future)
+        assert c.post(confirm_url, headers=web, json=body).status_code == 400
+        expected = "expired_token"
+    else:
+        assert c.post(confirm_url, headers=web, json=body).is_success
+        apps = c.get("/account/apps", headers=web).json()["apps"]
+        if decision == "revoke":
+            assert c.delete("/account/apps/" + apps[0]["id"], headers=web).is_success
+            expected = "invalid_grant"
+        else:
+            assert apps == []
+            expected = "access_denied"
+    assert c.post("/oauth/token", data=poll).json()["error"] == expected
+
+
+def test_device_validation_and_rate_limit(device, setup):
+    c, poll, code = device
+    client = {"client_id": poll["client_id"]}
+    for change, error in [
+        ({"client_id": setup[1]["client_id"]}, "invalid_client"),
+        ({"scope": "memory:read grant:manage"}, "invalid_scope"),
+        ({"resource": aud[:-4] + "/api/v1"}, "invalid_target"),
+    ]:
+        assert (
+            c.post("/oauth/device/code", data=client | change).json()["error"] == error
+        )
+    for _ in range(5):
+        assert (
+            c.post(lookup_url, headers=web, json={"user_code": "0000-0000"}).status_code
+            == 400
+        )
+    assert c.post(lookup_url, headers=web, json=code).status_code == 429

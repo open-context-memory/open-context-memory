@@ -1,4 +1,4 @@
-"""Public OAuth clients using authorization code with S256 and rotating refresh tokens."""
+"""Public OAuth clients using S256 PKCE or device codes and rotating refresh tokens."""
 
 import base64
 import hashlib
@@ -6,7 +6,9 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
+from collections import OrderedDict
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
@@ -26,6 +28,9 @@ NO_CACHE = {
     "Pragma": "no-cache",
     "Referrer-Policy": "no-referrer",
 }
+DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+DEVICE_TTL = 600
+POLL_INTERVAL = 5
 ACCESS = 3600
 LIFETIME = 30 * 86400
 
@@ -79,6 +84,8 @@ def challenge(request, scope=None):
     )
     if scope:
         value += f', error="insufficient_scope", scope="{scope}"'
+    elif path == "/mcp":
+        value += ', scope="memory:read memory:write"'
     return value
 
 
@@ -102,12 +109,13 @@ def metadata():
     return {
         "issuer": base,
         "authorization_endpoint": base + "/oauth/authorize",
+        "device_authorization_endpoint": base + "/oauth/device/code",
         "token_endpoint": base + "/oauth/token",
         "registration_endpoint": base + "/oauth/register",
         "revocation_endpoint": base + "/oauth/revoke",
         "scopes_supported": SCOPES,
         "response_types_supported": ["code"],
-        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "grant_types_supported": ["authorization_code", "refresh_token", DEVICE_GRANT],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
         "revocation_endpoint_auth_methods_supported": ["none"],
@@ -135,6 +143,11 @@ def prune(db):
                 clients.add(row["client"])
                 if table == "oauth_grants":
                     active.add(row["id"])
+    for row in db.find("oauth_devices"):
+        if row["expires"] <= now:
+            db.delete("oauth_devices", digest=row["digest"])
+        else:
+            clients.add(row["client"])
     for row in db.find("oauth_tokens"):
         if row["expires"] <= now or row["gid"] not in active:
             db.delete("oauth_tokens", digest=row["digest"])
@@ -168,25 +181,29 @@ async def register(request: Request):
 
 
 def register_client(body: dict):
-    redirects = body.get("redirect_uris")
+    grants = body.get("grant_types", ["authorization_code", "refresh_token"])
+    # Device-only clients have no redirect URIs and cannot start a browser grant.
+    device = isinstance(grants, list) and DEVICE_GRANT in grants
+    grant = DEVICE_GRANT if device else "authorization_code"
+    responses = [] if device else ["code"]
+    redirects = body.get("redirect_uris", [])
     name = body.get("client_name", "OAuth Client")
     if (
         not isinstance(redirects, list)
-        or not 1 <= len(redirects) <= 10
+        or (bool(redirects) if device else not 1 <= len(redirects) <= 10)
         or not all(map(safe_url, redirects))
     ):
         return error("invalid_redirect_uri")
-    grants = body.get("grant_types", ["authorization_code", "refresh_token"])
     if (
         not isinstance(name, str)
         or not name.isprintable()
         or not name.strip()
         or len(name) > 100
         or body.get("token_endpoint_auth_method", "none") != "none"
-        or body.get("response_types", ["code"]) != ["code"]
+        or body.get("response_types", responses) != responses
         or not isinstance(grants, list)
-        or "authorization_code" not in grants
-        or any(g not in ("authorization_code", "refresh_token") for g in grants)
+        or grant not in grants
+        or any(g not in (grant, "refresh_token") for g in grants)
         or "jwks_uri" in body
         or "sector_identifier_uri" in body
     ):
@@ -207,8 +224,8 @@ def register_client(body: dict):
             "client_id": cid,
             "client_name": name,
             "redirect_uris": redirects,
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"],
+            "grant_types": [grant, "refresh_token"],
+            "response_types": responses,
             "token_endpoint_auth_method": "none",
         },
         201,
@@ -220,7 +237,7 @@ def scope_ok(values, allowed=SCOPES):
     return (
         isinstance(values, list)
         and "memory:read" in values
-        and all(v in allowed for v in values)
+        and all(isinstance(v, str) and v in allowed for v in values)
     )
 
 
@@ -232,6 +249,16 @@ def finish(p, **fields):
     return uri + ("&" if "?" in uri else "?") + urlencode(fields)
 
 
+def registered_redirect(uri, registered):
+    if uri in registered:
+        return True
+    # Codex may register a loopback IP without a port and bind one at login.
+    if not safe_url(uri):
+        return False
+    match = re.fullmatch(r"(http://(?:127[.]0[.]0[.]1|\[::1\])):[0-9]+([/?].*|)", uri)
+    return bool(match and match[1] + match[2] in registered)
+
+
 @router.get("/oauth/authorize")
 def authorize(request: Request):
     params = request.query_params
@@ -240,7 +267,9 @@ def authorize(request: Request):
     p = dict(params)
     with connect(write=True) as db:
         client = db.get("oauth_clients", id=p.get("client_id", ""))
-        if not client or p.get("redirect_uri") not in json.loads(client["redirects"]):
+        if not client or not registered_redirect(
+            p.get("redirect_uri"), json.loads(client["redirects"])
+        ):
             return error("invalid_request")
 
         def fail(reason):
@@ -335,6 +364,23 @@ def save_token(db, gid, prefix, expiry, challenge=None):
     return token
 
 
+def create_grant(db, uid, client, resource, redirect, scopes):
+    now = int(time.time())
+    db.delete("oauth_grants", uid=uid, client=client, resource=resource)
+    row = {
+        "id": opaque(),
+        "uid": uid,
+        "client": client,
+        "resource": resource,
+        "redirect": redirect,
+        "scopes": scopes,
+        "created": now,
+        "expires": now + LIFETIME,
+    }
+    db.insert("oauth_grants", **row)
+    return row
+
+
 @web.post("/consent/{handle}")
 def approve(request: Request, handle: str, body: dict):
     with connect(write=True) as db:
@@ -343,23 +389,12 @@ def approve(request: Request, handle: str, body: dict):
         if body.get("allow") is not True:
             return {"redirect": finish(p, error="access_denied")}
         scopes = grant_string(body, p["scopes"])
-        gid = opaque()
-        now = int(time.time())
-        db.delete(
-            "oauth_grants", uid=uid, client=p["client_id"], resource=p["resource"]
+        row = create_grant(
+            db, uid, p["client_id"], p["resource"], p["redirect_uri"], scopes
         )
-        db.insert(
-            "oauth_grants",
-            id=gid,
-            uid=uid,
-            client=p["client_id"],
-            resource=p["resource"],
-            redirect=p["redirect_uri"],
-            scopes=scopes,
-            created=now,
-            expires=now + LIFETIME,
+        code = save_token(
+            db, row["id"], "code-", row["created"] + 90, p["code_challenge"]
         )
-        code = save_token(db, gid, "code-", now + 90, p["code_challenge"])
         return {"redirect": finish(p, code=code)}
 
 
@@ -415,6 +450,164 @@ def revoke_app(request: Request, gid: str):
     return {"ok": True}
 
 
+# RFC 8628. The browser only sees the short code. The device alone can redeem it.
+def start_device(p):
+    base = issuer()
+    if "client_secret" in p:
+        return error("invalid_client")
+    if p.get("resource", base + "/mcp") != base + "/mcp":
+        return error("invalid_target")
+    scopes = p.get("scope", "memory:read").split()
+    if not scope_ok(scopes):
+        return error("invalid_scope")
+    with connect(write=True) as db:
+        client = db.get("oauth_clients", id=p.get("client_id", ""))
+        if not client or json.loads(client["redirects"]):
+            return error("invalid_client")
+        if full(db, "oauth_devices", 2000):
+            return error("temporarily_unavailable")
+        device = opaque("dc-")
+        while True:
+            code = "".join(
+                secrets.choice("BCDFGHJKLMNPQRSTVWXYZ23456789") for _ in range(8)
+            )
+            user_digest = auth._digest(code)
+            if not db.get("oauth_devices", user_digest=user_digest):
+                break
+        db.insert(
+            "oauth_devices",
+            digest=auth._digest(device),
+            user_digest=user_digest,
+            client=client["id"],
+            resource=base + "/mcp",
+            scopes=" ".join(scopes),
+            expires=int(time.time()) + DEVICE_TTL,
+            interval=POLL_INTERVAL,
+            next_poll=0,
+            handle="",
+            gid="",
+        )
+    return JSONResponse(
+        {
+            "device_code": device,
+            "user_code": code[:4] + "-" + code[4:],
+            "verification_uri": base + "/device",
+            "expires_in": DEVICE_TTL,
+            "interval": POLL_INTERVAL,
+        },
+        headers=NO_CACHE,
+    )
+
+
+# Bound both guesses and limiter storage on this small, single-process service.
+_attempts = OrderedDict()
+_attempt_lock = threading.Lock()
+
+
+def check_device_attempts(uid):
+    now = time.monotonic()
+    with _attempt_lock:
+        window, count = _attempts.get(uid, (now, 0))
+        if now - window >= 60:
+            window, count = now, 0
+        if count >= 5:
+            raise HTTPException(429, "设备码尝试次数过多，请稍后重试")
+        _attempts[uid] = window, count + 1
+        _attempts.move_to_end(uid)
+        if len(_attempts) > 4096:
+            _attempts.popitem(last=False)
+
+
+def check_pending_device(row):
+    if not row or row["gid"] or row["expires"] <= time.time():
+        raise HTTPException(400, "设备码无效、已使用或已过期")
+
+
+@web.post("/device/lookup")
+def lookup_device(request: Request, body: dict):
+    with connect(write=True) as db:
+        uid = accounts._uid(db, request)
+        check_device_attempts(uid)
+        code = body.get("user_code")
+        if not isinstance(code, str) or not re.fullmatch(
+            r"[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}", code
+        ):
+            raise HTTPException(400, "请输入有效的设备码")
+        digest = auth._digest(code.upper().replace("-", ""))
+        row = db.get("oauth_devices", user_digest=digest)
+        check_pending_device(row)
+        client = db.get("oauth_clients", id=row["client"])
+        handle = opaque()
+        row["handle"] = auth._digest(accounts._cookie(request) + handle)
+        db.put("oauth_devices", **row)
+        allowed = cap(db, uid)
+        return {
+            "handle": handle,
+            "clientId": row["client"],
+            "name": client["name"],
+            "resource": row["resource"],
+            "scopes": [
+                s for s in SCOPES if s in row["scopes"].split() and s in allowed
+            ],
+        }
+
+
+@web.post("/device/confirm")
+def confirm_device(request: Request, body: dict):
+    handle = body.get("handle")
+    if (
+        not isinstance(handle, str)
+        or len(handle) != 43
+        or type(body.get("allow")) is not bool
+    ):
+        raise HTTPException(400, "无效的设备授权请求")
+    with connect(write=True) as db:
+        uid = accounts._uid(db, request)
+        digest = auth._digest(accounts._cookie(request) + handle)
+        row = db.get("oauth_devices", handle=digest)
+        check_pending_device(row)
+        if body["allow"]:
+            allowed = set(row["scopes"].split()).intersection(cap(db, uid))
+            scopes = grant_string(body, allowed)
+            grant = create_grant(db, uid, row["client"], row["resource"], "", scopes)
+            row["gid"] = grant["id"]
+        else:
+            row["gid"] = "denied"
+        row["handle"] = ""
+        db.put("oauth_devices", **row)
+    return {"ok": True}
+
+
+def poll_device(p):
+    if not p.get("device_code") or not p.get("client_id"):
+        return error("invalid_request")
+    with connect(write=True) as db:
+        digest = auth._digest(p["device_code"])
+        row = db.get("oauth_devices", digest=digest)
+        if not row or row["client"] != p["client_id"]:
+            return error("invalid_grant")
+        if p.get("resource", row["resource"]) != row["resource"]:
+            return error("invalid_target")
+        now = int(time.time())
+        if row["expires"] <= now:
+            db.delete("oauth_devices", digest=digest)
+            return error("expired_token")
+        if not row["gid"]:
+            early = now < row["next_poll"]
+            if early:
+                row["interval"] += 5
+            row["next_poll"] = now + row["interval"]
+            db.put("oauth_devices", **row)
+            return error("slow_down" if early else "authorization_pending")
+        db.delete("oauth_devices", digest=digest)
+        if row["gid"] == "denied":
+            return error("access_denied")
+        grant = db.get("oauth_grants", id=row["gid"])
+        if not grant or grant["expires"] <= now:
+            return error("invalid_grant")
+        return issue_tokens(db, grant, p)
+
+
 router.include_router(web)
 
 
@@ -451,6 +644,8 @@ def exchange(p, revoke=False):
     if "client_secret" in p:
         return error("invalid_client")
     kind = p.get("grant_type")
+    if not revoke and kind == DEVICE_GRANT:
+        return poll_device(p)
     if not revoke and kind not in ("authorization_code", "refresh_token"):
         return error("unsupported_grant_type")
     is_code = kind == "authorization_code"
@@ -484,36 +679,43 @@ def exchange(p, revoke=False):
         if credential["used"]:
             db.delete("oauth_grants", id=gid)
             return error("invalid_grant")
-        allowed = cap(db, row["uid"])
-        scopes = [s for s in row["scopes"].split() if s in allowed]
-        if "scope" in p:
-            if not scope_ok(p["scope"].split(), scopes):
-                return error("invalid_scope")
-            scopes = [s for s in scopes if s in p["scope"].split()]
-        if not scopes:
-            return error("invalid_grant")
-        scope = " ".join(scopes)
-        row["scopes"] = scope
-        db.put("oauth_grants", **row)
+        return issue_tokens(db, row, p, credential)
+
+
+def issue_tokens(db, row, p, credential=None):
+    gid = row["id"]
+    allowed = cap(db, row["uid"])
+    scopes = [s for s in row["scopes"].split() if s in allowed]
+    if "scope" in p:
+        if not scope_ok(p["scope"].split(), scopes):
+            return error("invalid_scope")
+        scopes = [s for s in scopes if s in p["scope"].split()]
+    if not scopes:
+        return error("invalid_grant")
+    scope = " ".join(scopes)
+    row["scopes"] = scope
+    db.put("oauth_grants", **row)
+    if credential:
         credential["used"] = 1
         db.put("oauth_tokens", **credential)
-        db.delete("oauth_tokens", gid=gid, kind="at-")
-        now = int(time.time())
-        ttl = min(ACCESS, row["expires"] - now)
-        access = save_token(db, gid, "at-", now + ttl)
-        refresh = save_token(db, gid, "rt-", row["expires"])
-        return JSONResponse(
-            {
-                "access_token": access,
-                "token_type": "Bearer",
-                "expires_in": ttl,
-                "refresh_token": refresh,
-                "scope": scope,
-            },
-            headers=NO_CACHE,
-        )
+    db.delete("oauth_tokens", gid=gid, kind="at-")
+    now = int(time.time())
+    ttl = min(ACCESS, row["expires"] - now)
+    access = save_token(db, gid, "at-", now + ttl)
+    refresh = save_token(db, gid, "rt-", row["expires"])
+    return JSONResponse(
+        {
+            "access_token": access,
+            "token_type": "Bearer",
+            "expires_in": ttl,
+            "refresh_token": refresh,
+            "scope": scope,
+        },
+        headers=NO_CACHE,
+    )
 
 
+@router.post("/oauth/device/code")
 @router.post("/oauth/token")
 @router.post("/oauth/revoke")
 async def token_endpoint(request: Request):
@@ -535,4 +737,6 @@ async def token_endpoint(request: Request):
     p = dict(entries)
     if len(entries) != len(p):
         return error("invalid_request")
+    if request.url.path.endswith("/device/code"):
+        return await run_in_threadpool(start_device, p)
     return await run_in_threadpool(exchange, p, request.url.path.endswith("/revoke"))

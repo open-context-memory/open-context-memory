@@ -75,6 +75,35 @@ curl -fsS -H "Authorization: Bearer $SURREAL_MEMORY_API_KEY" -F file=@README.md 
 
 POST /keys/{name}/rotate 返回新 key，旧键不能再发起请求。DELETE /keys/{name} 撤销。停机使用 docker compose down，保留 data 卷。升级前停机备份卷和外部数据库，回滚时恢复相同版本代码和对应快照。不要删除 data 卷，使用 SurrealDB 时密钥映射也在此卷。更改存储后端不会迁移旧记忆。
 
+## Codex MCP 登录
+
+先启动服务，例如在项目目录执行 `docker compose up -d --build --wait memory`。服务没有默认账号或密码。在登录页点「立即注册」，用邮箱和自设密码（8 至 256 个字符）创建账号。OAuth 使用该账号的 `default` 分区，与 quickstart 的 `demo` 数据分开。
+
+### 用浏览器授权
+
+```bash
+codex mcp add memory --url http://127.0.0.1:18120/mcp
+codex mcp login memory
+codex mcp list
+```
+
+如果添加时已自动打开浏览器并登录成功，可跳过第二条命令。核对回调地址和资源后按需授权，默认请求读取和写入。需要只读时用 `codex mcp login memory --scopes memory:read`。退出本地登录用 `codex mcp logout memory`，服务端撤销请到网页「已授权应用」。
+
+[Codex CLI](https://developers.openai.com/codex/mcp/) 支持 `codex mcp login memory --no-browser` 时，也可以在另一台机器打开命令给出的网址，授权后把完整回调网址粘回终端。即使回调页无法加载也可以复制地址栏内容。回调含一次性授权码，请勿分享。
+
+### 用设备码登录终端
+
+Codex CLI 0.180.0 的 `mcp login` 没有设备码选项。使用项目自带的 [设备码助手](device_login.py) 时，首次添加服务指定令牌环境变量，之后只需执行第二条命令。以下示例适用于终端和浏览器都能访问的 HTTPS 部署，使用前将两处域名改为实际地址。
+
+```bash
+codex mcp add memory-device --url https://memory.example.org/mcp --bearer-token-env-var OCM_MCP_TOKEN
+uv run python device_login.py --url https://memory.example.org --run codex
+```
+
+在手机或电脑浏览器打开终端显示的 `/device` 地址，登录并输入自己终端上的 8 位短码，核对应用名、设备码、访问资源与权限。批准后助手自动启动 Codex，无需粘贴回调网址。短码 10 分钟内有效。只在本机使用时，将示例的 `https://memory.example.org` 换成 `http://127.0.0.1:18120`。手机上的回环地址指向手机本身。
+
+助手通过 `OCM_MCP_TOKEN` 将访问令牌传给指定命令，不在磁盘保存凭证。访问令牌最长有效 1 小时，过期后重新运行助手。每次运行会注册独立客户端，在「已授权应用」可逐个撤销。两种方式任选其一，设备码配置无需再执行 `codex mcp login`。
+
 ## 客户端
 
 Python 安装 surrealdb[memory] 后按 [sdk_smoke.py](sdk_smoke.py) 的 connect() 使用三个变量。直接执行脚本会启动独立临时测试服务。MCP 使用 Streamable HTTP，URL 为 SURREAL_MEMORY_URL 后接 /mcp，Authorization 为 Bearer 加空格和 SURREAL_MEMORY_API_KEY。Context 由键确定，显式 context_id 必须匹配。若客户端不支持变量替换，请在客户端安全配置中填入实际值。示例适用于支持 env 插值的客户端。
@@ -113,9 +142,10 @@ SurrealDB 测试需独立空测试库，先执行 schema.surql 并导出 TEST_SU
 
 在「访问管理」中切换 API 密钥和已授权应用。浏览器账号使用 default Context。轮换密钥时可更改权限。应用只能收窄已获权限，增加权限需重新走授权流程。撤销应用后其旧访问令牌和刷新令牌无法发起新请求，独立 API Key 不受影响。同一账号对同一客户端和资源再次同意会覆盖原授权。
 
-- 默认服务来源为 `http://127.0.0.1:18120`。外部部署设置 `OCM_PUBLIC_URL=https://memory.example.org`，不带路径，同时设置 `MEMORY_SECURE_COOKIE=1`。使用 HTTPS 代理，转发 /.well-known/、/oauth/、/account/、/ui/、/、/mcp 和 /api/v1/，并限制注册请求速率。
-- 支持公共客户端动态注册 POST /oauth/register，提供 client_name、redirect_uris 和 token_endpoint_auth_method=none。回调地址须为 HTTPS 或回环 HTTP。应用名称由客户端声明，授权前核对回调地址。
+- 默认服务来源为 `http://127.0.0.1:18120`。外部部署设置 `OCM_PUBLIC_URL=https://memory.example.org`，不带路径，同时设置 `MEMORY_SECURE_COOKIE=1`。使用 HTTPS 代理，转发 /.well-known/、/oauth/、/account/、/ui/、/、/device、/mcp 和 /api/v1/，并限制注册、申请设备码和验证短码的请求速率。Codex 的 MCP 地址须为该来源加 /mcp，主机和端口保持一致。
+- 支持公共客户端动态注册 POST /oauth/register，提供 client_name、redirect_uris 和 token_endpoint_auth_method=none。回调地址须为 HTTPS 或回环 HTTP。应用名称由客户端声明，授权前核对回调地址。注册无端口的 HTTP 回环 IP 时允许登录时指定端口，换码仍须使用授权时的完整回调地址。
 - 从 /.well-known/oauth-authorization-server 发现端点。授权码流程使用 S256 PKCE 和一次性 state。请求授权、换码和刷新时使用同一个 resource（服务来源加 /mcp 或 /api/v1）。授权码有效 90 秒，访问令牌最长一小时，授权最长 30 天，刷新时替换令牌。授权和令牌不跨资源通用。
+- [设备授权](docs/spec_codex_oauth.md) 另用无回调的公共客户端，注册时提交 `grant_types=["urn:ietf:params:oauth:grant-type:device_code","refresh_token"]`。向元数据中的 `device_authorization_endpoint` 提交表单 `client_id`、`scope` 和 `resource`（仅 /mcp），按返回的 `interval` 轮询令牌端点，提交 `grant_type`、`client_id`、`device_code` 和同一 `resource`。收到 `slow_down` 后每次轮询间隔增加 5 秒。已有 SurrealDB 实例升级时先在对应命名空间和数据库执行 [schema.surql](schema.surql) 末尾新增的设备表与索引语句。SQLite 自动建表。
 - memory:read 必选，memory:write 用于写入、上传和持久化反思，memory:forget 用于遗忘和删除。管理权限不能通过 OAuth 获取。API Key 与 OAuth 共用权限检查，API Key 可通过 POST /keys 的 scopes 数组进一步限定。
 
 ## 从 SQLite 迁移到独立 SurrealDB 4.x

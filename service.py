@@ -282,7 +282,7 @@ class Gate:
     async def __call__(self, scope, receive, send):
         if (
             scope["type"] != "http"
-            or scope["path"] in ("/", "/api/v1/health")
+            or scope["path"] in ("/", "/device", "/api/v1/health")
             or scope["path"].startswith(
                 ("/account/", "/ui/", "/oauth/", "/.well-known/")
             )
@@ -370,8 +370,11 @@ async def error(request, exc):
 
 
 @app.get("/")
+@app.get("/device")
 async def index(request: Request):
-    if "text/html" in request.headers.get("accept", ""):
+    if request.url.path == "/device" or "text/html" in request.headers.get(
+        "accept", ""
+    ):
         return FileResponse(
             UI / "index.html",
             headers={

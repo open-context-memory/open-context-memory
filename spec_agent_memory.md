@@ -13,7 +13,7 @@
 |---|---|
 | 实体、属性、关系 | [官方样例说明](https://github.com/surrealdb/datasets/blob/main/public/datasets/agent-memory/readme.md) 描述 API 快照，Pompeii 展示带来源的图边，Robin Hood 展示有时限的属性。样例没有披露内部表。 |
 | 会话、文件、追踪 | 来自 [REST 接口](https://surrealdb.com/docs/agent-memory/reference/rest-api) 的输入输出。MCP 和 REST 经同一 dispatch 处理。 |
-| 身份与授权 | 本项目设计。iam_web_accounts 用邮箱定位随机 uid。iam_web_sessions 和 iam_keys 保存凭证摘要。iam_principals 限制权限上限，iam_oauth_clients、iam_oauth_pending、iam_oauth_grants 和 iam_oauth_tokens 分别记录客户端、待确认请求、授权和令牌。浏览器密钥的另一个副本使用独立文件中的密钥加密。 |
+| 身份与授权 | 本项目设计。iam_web_accounts 用邮箱定位随机 uid。iam_web_sessions 和 iam_keys 保存凭证摘要。iam_principals 限制权限上限，iam_oauth_clients、iam_oauth_pending、iam_oauth_grants 和 iam_oauth_tokens 分别记录客户端、待确认请求、授权和令牌。iam_oauth_devices 存储设备码和短码摘要、轮询及授权状态。浏览器密钥的另一个副本使用独立文件中的密钥加密。 |
 | 身份写入 | identity.py 直接查询 SurrealDB 各表的 entry 字段，每条记录使用自然键的摘要作 ID。iam_meta:version 用于事务提交时检测竞争。并发写入可能收到 409，适合小规模使用。 |
 | 记忆与图 | user_id 和 context_id 映射到 memory_partition 的记录 ID，payload 是 Base64 编码的 JSON，不提供加密。memory_entity、memory_attribute、memory_relation 为同一事务生成的查询投影。记忆列表和评分仍在 Python 执行，单条变更可能触发全分区写回及图重建。直接修改投影会被覆盖。 |
 | 部署 | 配置 SURREALDB_URL 后，账号和记忆共用一个 SurrealDB。未配置时仅用 SQLite 便于离线演示。不要在两个后端并行写入。 |

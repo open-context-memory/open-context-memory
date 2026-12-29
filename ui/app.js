@@ -25,8 +25,10 @@ function message(text='',error=false) {
   el('message').textContent = text;
   el('message').className = error?'error':'';
 }
+const device = location.pathname==='/device';
 const consent = new URLSearchParams(location.search).get('consent');
-let registering = consent===null;
+const authorizing = device || consent!==null;
+let registering = !authorizing;
 let accountState = null;
 let revision = 0;
 function screen(account=null) {
@@ -37,8 +39,12 @@ function screen(account=null) {
   el('accept').onclick=null;
   el('dialog-copy').textContent='';
   el('logout').hidden = !account;
-  el('dashboard').hidden = !account || consent!==null;
-  el('consent').hidden = !account || consent===null;
+  el('dashboard').hidden = !account || authorizing;
+  el('consent').hidden = !account || !authorizing;
+  el('consent-account').textContent = account?.email || '';
+  el('device-code').value = '';
+  el('device-form').hidden = el('device-warning').hidden = !device;
+  if (device) el('consent-title').textContent = '登录终端';
   el('consent-detail').hidden = el('home').hidden = true;
   el('apps').replaceChildren();
   tab('keys');
@@ -46,7 +52,7 @@ function screen(account=null) {
   el('address').textContent = account?.email || '';
   el('context').textContent = account?.context || '';
   el('url').textContent = location.origin;
-  el('key').value = consent===null && account?.key || '';
+  el('key').value = !authorizing && account?.key || '';
   el('key').placeholder = '密钥已失效，请轮换';
   el('copy').disabled = !account?.key;
   el('password').value = el('confirm').value = '';
@@ -58,7 +64,7 @@ function screen(account=null) {
   el('password').autocomplete = registering?'new-password':'current-password';
   el('submit').querySelector('span').textContent = registering?'注册':'登录';
   message();
-  if (account && consent!==null) loadConsent(account);
+  if (account && !device && consent!==null) loadConsent();
 }
 async function request(action,body,method=body?'POST':'GET',signal) {
   const res = await fetch('/account/'+action,{
@@ -209,7 +215,7 @@ function application(app) {
   const card=node('article');
   const title=node('h2',app.name);
   title.dir='auto';
-  const target=node('small','回调地址 '+app.redirectUri);
+  const target=node('small',app.redirectUri?'回调地址 '+app.redirectUri:'设备授权');
   const date=new Date(app.createdAt).toLocaleString('zh-CN',{dateStyle:'medium',timeStyle:'short'});
   const badges=node('span','','chips');
   chips(badges,app.scopes);
@@ -261,33 +267,56 @@ async function update(app,scopes) {
   }
 }
 
-async function loadConsent(account) {
+el('device-form').onsubmit = event => {
+  event.preventDefault();
+  const input = el('device-code').value.trim();
+  if (!/^[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}$/.test(input)) {
+    return message('请输入 8 位设备码，例如 ABCD-EFGH',true);
+  }
+  const code = input.toUpperCase().replace('-','');
+  loadConsent(code.slice(0,4)+'-'+code.slice(4));
+};
+
+async function loadConsent(code) {
   const current=revision;
-  el('consent-account').textContent=account.email;
+  message();
+  el('device-form').inert=true;
   try {
-    if (!/^[A-Za-z0-9_-]+$/.test(consent)) throw Error('无效的授权请求，请从应用重新连接');
-    const path='consent/'+consent;
-    const app=await request(path);
+    if (!device && !/^[A-Za-z0-9_-]+$/.test(consent)) throw Error('无效的授权请求，请从应用重新连接');
+    const app=device ? await request('device/lookup',{user_code:code}) : await request('consent/'+consent);
     if (current!==revision) return;
+    el('device-form').hidden=el('home').hidden=true;
+    if (device) el('consent-title').textContent='确认设备授权';
     el('client-name').textContent=app.name;
-    el('client-target').textContent='回调地址 '+app.redirectUri;
+    el('client-target').textContent=device?'设备码 '+code:'回调地址 '+app.redirectUri;
+    el('client-target').classList.toggle('device-target',device);
     el('client-resource').textContent='访问资源 '+app.resource;
     options(el('consent-scopes'),app.scopes,app.scopes.filter(s=>s!=='memory:forget'));
-    el('allow').onclick=()=>decide(path,true);
-    el('deny').onclick=()=>decide(path,false);
+    el('allow').onclick=()=>decide(true,app.handle);
+    el('deny').onclick=()=>decide(false,app.handle);
     el('consent-detail').hidden=false;
   } catch (error) {
     el('home').hidden=false;
     message(error.message,true);
+  } finally {
+    el('device-form').inert=false;
   }
 }
 
-async function decide(path,allow) {
+async function decide(allow,handle) {
   el('consent').inert=true;
   el('logout').disabled=true;
   try {
     const scopes=allow?checked('consent-scopes'):[];
-    const {redirect}=await request(path,{allow,scopes});
+    if (device) {
+      await request('device/confirm',{handle,allow,scopes});
+      el('consent-detail').hidden=true;
+      el('consent-title').textContent=allow?'已授权终端':'已拒绝授权';
+      el('home').hidden=false;
+      message(allow?'请返回终端继续操作。':'该终端未获得访问权限。');
+      return;
+    }
+    const {redirect}=await request('consent/'+consent,{allow,scopes});
     const target=new URL(redirect);
     if (!['http:','https:'].includes(target.protocol)) throw Error('回调地址无效');
     location.replace(target.href);

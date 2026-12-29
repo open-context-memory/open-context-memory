@@ -33,3 +33,5 @@ DEFINE INDEX IF NOT EXISTS account_uid ON iam_web_accounts FIELDS entry.uid UNIQ
 DEFINE INDEX IF NOT EXISTS session_uid ON iam_web_sessions FIELDS entry.uid;
 DEFINE INDEX IF NOT EXISTS grant_owner ON iam_oauth_grants FIELDS entry.uid,entry.client,entry.resource UNIQUE;
 DEFINE INDEX IF NOT EXISTS token_grant ON iam_oauth_tokens FIELDS entry.gid;
+DEFINE TABLE IF NOT EXISTS iam_oauth_devices SCHEMALESS;
+DEFINE INDEX IF NOT EXISTS device_user_code ON iam_oauth_devices FIELDS entry.user_digest UNIQUE;
