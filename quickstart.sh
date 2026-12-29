@@ -38,4 +38,4 @@ with httpx.Client(base_url="http://127.0.0.1:8080/api/v1/quickstart/",
 echo "REST http://$endpoint/api/v1/quickstart  MCP http://$endpoint/mcp"
 echo "Load demo credentials (demo / quickstart) with: . ./.quickstart.env"
 echo "OAuth uses your web account (default), separate from the demo."
-echo "Connection examples: https://github.com/open-context-memory/open-context-memory#连接方式"
+echo "Connection examples: https://open-context-memory.github.io/guide.html#connect"

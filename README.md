@@ -1,6 +1,6 @@
 # Open Context Memory
 
-[项目官网](https://open-context-memory.github.io/) · [GitHub 仓库](https://github.com/open-context-memory/open-context-memory)
+[项目官网](https://open-context-memory.github.io/) · [连接指南](https://open-context-memory.github.io/guide.html#connect) · [系统架构](https://open-context-memory.github.io/architecture.html) · [GitHub 仓库](https://github.com/open-context-memory/open-context-memory)
 
 面向小规模自托管的 Agent Memory 兼容服务。使用 Python 3.12。REST 与 MCP 共享身份、会话、知识图和文件处理队列。设计及证据见 [spec](spec_agent_memory.md)。本项目独立实现，未获官方兼容认证。
 
