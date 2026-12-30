@@ -6,19 +6,15 @@
 
 ## Docker Quickstart
 
-以下命令适用于装有 Docker 和 curl 的 macOS 或 Linux 终端。GitHub Actions 为 Linux AMD64 和 ARM64 构建镜像。默认使用 SQLite 和离线检索，无需 Git、Python 或模型服务。
+安装 Docker 后，运行以下命令即可启动。Docker 会自动拉取适合本机的公开镜像（Linux AMD64 或 ARM64），无需登录 GitHub。默认使用 SQLite 和离线检索。
 
 ```bash
-image=ghcr.io/open-context-memory/open-context-memory:latest
-release=https://github.com/open-context-memory/open-context-memory/releases/download/container-main
-docker pull "$image" 2>/dev/null || \
-  curl -fsSL "$release/ocm-linux-$(docker version --format '{{.Server.Arch}}').tar.gz" | docker load &&
-docker run -d --name open-context-memory --restart unless-stopped \
-  -p 127.0.0.1:18120:8080 -v open-context-data:/data \
-  "$image"
+docker run -d --name open-context-memory \
+  --restart unless-stopped \
+  -p 127.0.0.1:18120:8080 \
+  -v open-context-data:/data \
+  ghcr.io/open-context-memory/open-context-memory:latest
 ```
-
-优先从 GHCR 拉取，无法匿名访问时自动从 [GitHub Releases](https://github.com/open-context-memory/open-context-memory/releases/tag/container-main) 导入对应架构的镜像。手动下载时可用同页的 `SHA256SUMS` 核对文件。
 
 首次启动后打开 [本地服务](http://127.0.0.1:18120/) 注册个人账号，即可[用 Codex 登录](#用浏览器授权)。服务只监听本机，数据保存在 `open-context-data` 卷中。停止和再次启动分别用 `docker stop open-context-memory` 与 `docker start open-context-memory`。
 
@@ -34,18 +30,14 @@ docker run -d --name open-context-memory --restart unless-stopped \
 
 ### Docker Compose
 
-需要自定义配置时，可在空目录中下载镜像和 Compose 文件，和上面的 `docker run` 二选一。两个示例使用独立数据卷。
+如需自定义配置，在空目录中下载 Compose 文件并启动服务。此方案与上面的 `docker run` 使用独立数据卷，任选其一。
 
 ```bash
-image=ghcr.io/open-context-memory/open-context-memory:latest
-release=https://github.com/open-context-memory/open-context-memory/releases/download/container-main
-docker pull "$image" 2>/dev/null || \
-  curl -fsSL "$release/ocm-linux-$(docker version --format '{{.Server.Arch}}').tar.gz" | docker load &&
 curl -fsSLO https://raw.githubusercontent.com/open-context-memory/open-context-memory/main/docker-compose.yml &&
-docker compose up -d --pull never --wait
+docker compose up -d --wait
 ```
 
-可用 `.env` 配置端口、数据库和模型。更新前先备份，再重复上述镜像获取步骤并执行 `docker compose up -d --pull never --wait`。若可直接访问 GHCR，要固定版本，先拉取该版本并将 `OCM_IMAGE` 设为带 `sha-<完整提交哈希>` 或已发布版本标签的完整镜像地址。Compose 生成演示数据时将上方的 `docker exec open-context-memory` 换成 `docker compose exec -T memory`。
+可用 `.env` 配置端口、数据库和模型。更新前先备份，再执行 `docker compose pull && docker compose up -d --wait`。如需固定版本，将 `OCM_IMAGE` 设为带 `sha-<完整提交哈希>` 或已发布版本标签的完整镜像地址。Compose 生成演示数据时将上方的 `docker exec open-context-memory` 换成 `docker compose exec -T memory`。
 
 ### 从源码构建
 
