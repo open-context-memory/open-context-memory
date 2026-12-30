@@ -6,15 +6,56 @@
 
 ## Docker Quickstart
 
-需要 Git 和 Docker Compose v2（支持 `--wait`）。默认使用 SQLite 和离线检索，无需配置模型。已有服务可直接[选择连接方式](#连接方式)。
+以下命令适用于装有 Docker 和 curl 的 macOS 或 Linux 终端。GitHub Actions 为 Linux AMD64 和 ARM64 构建镜像。默认使用 SQLite 和离线检索，无需 Git、Python 或模型服务。
+
+```bash
+image=ghcr.io/open-context-memory/open-context-memory:latest
+release=https://github.com/open-context-memory/open-context-memory/releases/download/container-main
+docker pull "$image" 2>/dev/null || \
+  curl -fsSL "$release/ocm-linux-$(docker version --format '{{.Server.Arch}}').tar.gz" | docker load &&
+docker run -d --name open-context-memory --restart unless-stopped \
+  -p 127.0.0.1:18120:8080 -v open-context-data:/data \
+  "$image"
+```
+
+优先从 GHCR 拉取，无法匿名访问时自动从 [GitHub Releases](https://github.com/open-context-memory/open-context-memory/releases/tag/container-main) 导入对应架构的镜像。手动下载时可用同页的 `SHA256SUMS` 核对文件。
+
+首次启动后打开 [本地服务](http://127.0.0.1:18120/) 注册个人账号，即可[用 Codex 登录](#用浏览器授权)。服务只监听本机，数据保存在 `open-context-data` 卷中。停止和再次启动分别用 `docker stop open-context-memory` 与 `docker start open-context-memory`。
+
+### 可选的演示数据
+
+如需运行下方 API Key 示例，在一个新的私有目录中执行一次。以下命令适用于 macOS 或 Linux 的 shell。
+
+```bash
+(umask 077; set -C; docker exec open-context-memory python demo.py > .quickstart.env)
+```
+
+看到 `Recall OK: The launch codename is Kingfisher.` 表示写入和检索成功。若首次执行时服务还未就绪，请确认 `.quickstart.env` 是空文件，移走它后重试。请保管好 `.quickstart.env`，不要提交或分享。使用个人账号和 OAuth 可跳过这一步。
+
+### Docker Compose
+
+需要自定义配置时，可在空目录中下载镜像和 Compose 文件，和上面的 `docker run` 二选一。两个示例使用独立数据卷。
+
+```bash
+image=ghcr.io/open-context-memory/open-context-memory:latest
+release=https://github.com/open-context-memory/open-context-memory/releases/download/container-main
+docker pull "$image" 2>/dev/null || \
+  curl -fsSL "$release/ocm-linux-$(docker version --format '{{.Server.Arch}}').tar.gz" | docker load &&
+curl -fsSLO https://raw.githubusercontent.com/open-context-memory/open-context-memory/main/docker-compose.yml &&
+docker compose up -d --pull never --wait
+```
+
+可用 `.env` 配置端口、数据库和模型。更新前先备份，再重复上述镜像获取步骤并执行 `docker compose up -d --pull never --wait`。若可直接访问 GHCR，要固定版本，先拉取该版本并将 `OCM_IMAGE` 设为带 `sha-<完整提交哈希>` 或已发布版本标签的完整镜像地址。Compose 生成演示数据时将上方的 `docker exec open-context-memory` 换成 `docker compose exec -T memory`。
+
+### 从源码构建
+
+开发者可使用 Git 和 Docker Compose v2（支持 `--wait`）在本机构建并自动验证演示数据。源码目录的 `docker-compose.override.yml` 会启用本地构建，不会修改已拉取的发行镜像。
 
 ```bash
 git clone https://github.com/open-context-memory/open-context-memory.git
 cd open-context-memory
 ./quickstart.sh
 ```
-
-看到 `Recall OK: The launch codename is Kingfisher.` 即表示写入和检索成功。打开 [本地服务](http://127.0.0.1:18120/) 可以注册个人账号。只想试用演示数据时，无需注册。
 
 ### 连接方式
 
@@ -34,7 +75,7 @@ OAuth 令牌只适用于授权时指定的资源（`/mcp` 或 `/api/v1`），设
 
 ### REST 快速验证
 
-在项目目录加载演示凭据，检索刚才写入的记忆。返回的 `hits` 中应包含 Kingfisher。
+在生成 `.quickstart.env` 的目录中加载演示凭据，检索刚才写入的记忆。返回的 `hits` 中应包含 Kingfisher。
 
 ```bash
 . ./.quickstart.env
@@ -45,7 +86,7 @@ curl -fsS "$SURREAL_MEMORY_URL/api/v1/$SURREAL_MEMORY_CONTEXT_ID/query" \
 
 ### MCP 快速验证
 
-使用演示密钥连接 Codex，无需执行 OAuth 登录。在项目目录运行以下命令，之后每次启动 Codex 前都要在当前终端加载凭据。
+使用演示密钥连接 Codex，无需执行 OAuth 登录。在生成 `.quickstart.env` 的目录中运行以下命令，之后每次启动 Codex 前都要在当前终端加载凭据。
 
 ```bash
 . ./.quickstart.env
@@ -58,7 +99,7 @@ codex
 
 ## Codex MCP 登录
 
-若只需要个人账号，可在项目目录直接运行 `docker compose up -d --build --wait memory` 启动服务，跳过演示数据。安装 Codex CLI，打开 [本地服务](http://127.0.0.1:18120/) 注册或登录。服务没有默认账号，注册时需设置 8 至 256 个字符的密码。以下两种 OAuth 流程任选一种。
+启动[容器](#docker-quickstart)后，安装 Codex CLI，打开 [本地服务](http://127.0.0.1:18120/) 注册或登录。服务没有默认账号，注册时需设置 8 至 256 个字符的密码。以下两种 OAuth 流程任选一种。
 
 ### 用浏览器授权
 
@@ -74,11 +115,11 @@ codex mcp add memory --url http://127.0.0.1:18120/mcp
 
 ### 用设备码登录终端
 
-终端没有浏览器时，可用项目自带的 [设备码助手](device_login.py)。安装 uv，在项目目录运行以下命令。先将两处域名换成终端和手机都能访问的 [HTTPS 服务地址](#oauth-授权与撤销)。第一条命令只需执行一次。
+终端没有浏览器时，可用项目自带的 [设备码助手](device_login.py)。安装 uv。若使用预构建镜像，先执行 `docker cp open-context-memory:/app/device_login.py .` 取得助手，再在该文件所在目录运行以下命令。先将两处域名换成终端和手机都能访问的 [HTTPS 服务地址](#oauth-授权与撤销)。第一条命令只需执行一次。
 
 ```bash
 codex mcp add memory-device --url https://memory.example.org/mcp --bearer-token-env-var OCM_MCP_TOKEN
-uv run python device_login.py --url https://memory.example.org --run codex
+uv run --with httpx python device_login.py --url https://memory.example.org --run codex
 ```
 
 在手机或电脑浏览器打开终端显示的 `/device` 地址，登录并输入自己终端上的 8 位短码，核对应用名、设备码、访问资源与权限。批准后助手自动启动 Codex，无需粘贴回调网址。短码 10 分钟内有效。只在本机使用时，将示例的 `https://memory.example.org` 换成 `http://127.0.0.1:18120`。手机上的回环地址指向手机本身。
@@ -111,19 +152,11 @@ unset MEMORY_MODEL_KEY
 
 ## 管理演示环境
 
-首次启动会为 `demo / quickstart` 创建 writer 密钥，把三个客户端变量保存在本机 `.quickstart.env`（权限 600，已被 Git 忽略）。请勿分享此文件。重复运行会复用密钥和示例记忆。修改监听地址后同步更新文件中的 URL。若删除了卷或撤销了密钥，请移走旧凭据文件，按下方说明手动签发。停止用 `docker compose down`，再次启动用 `docker compose up -d --wait`。
-
-也可单独使用 Docker，以下与 Compose 二选一，数据卷独立。
-
-```bash
-docker build -t open-context-memory:local .
-docker run -d --name open-context-memory -p 127.0.0.1:18120:8080 -v open-context-data:/data open-context-memory:local
-docker exec open-context-memory python auth.py create alice my_project laptop --role writer
-```
+运行演示脚本会为 `demo / quickstart` 创建 writer 密钥，把三个客户端变量保存在本机 `.quickstart.env`（权限 600，源码仓库已忽略此文件）。请勿分享此文件。重复运行 `./quickstart.sh` 会复用密钥和示例记忆。修改监听地址后同步更新文件中的 URL。若删除了卷或撤销了密钥，请移走旧凭据文件，按下方说明手动签发。Compose 部署停止用 `docker compose down`，再次启动用 `docker compose up -d --pull never --wait`。
 
 ## 手动部署与自定义用户
 
-在本目录执行以下命令。默认监听本机 18120，先确认端口可用。远程客户端可通过 HTTPS 反向代理访问，代理需保留 Authorization，允许 /mcp 的 POST 与事件流。
+以下为源码仓库中的 Compose 示例。默认监听本机 18120，先确认端口可用。远程客户端可通过 HTTPS 反向代理访问，代理需保留 Authorization，允许 /mcp 的 POST 与事件流。
 
 ```bash
 cp .env.example .env
