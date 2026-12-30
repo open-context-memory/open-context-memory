@@ -7,3 +7,5 @@ __pycache__/
 data/
 .quickstart.env
 *.fernet
+
+.quickstart.env.*

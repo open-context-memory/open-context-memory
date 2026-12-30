@@ -1,6 +1,6 @@
 services:
   memory:
-    build: .
+    image: ${OCM_IMAGE:-ghcr.io/open-context-memory/open-context-memory:latest}
     restart: unless-stopped
     ports:
       - "${MEMORY_BIND:-127.0.0.1}:${MEMORY_PORT:-18120}:8080"

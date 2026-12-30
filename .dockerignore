@@ -19,3 +19,5 @@
 !accounts.py
 !ui/
 !ui/**
+!demo.py
+!device_login.py

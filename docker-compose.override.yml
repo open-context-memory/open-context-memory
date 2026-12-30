@@ -1,0 +1,6 @@
+# In a source checkout, keep local builds separate from the published image.
+services:
+  memory:
+    image: ${COMPOSE_PROJECT_NAME}-memory:local
+    build: .
+    pull_policy: build
