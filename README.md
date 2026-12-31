@@ -186,6 +186,22 @@ Python 安装 surrealdb[memory] 后按 [sdk_smoke.py](sdk_smoke.py) 的 connect(
 
 开箱使用 SQLite。若需 SurrealDB 图查询，先在持久化的专用 4.x 实例执行 [schema.surql](schema.surql)，再填写 .env 的 SURREALDB_URL、SURREALDB_USER、SURREALDB_PASS、SURREALDB_NS 和 SURREALDB_DB，重建服务。URL 为容器可访问的 HTTP 根地址。不要把内存实例当作长期存储。配置 SURREALDB_URL 后，SurrealDB 统一保存账号、凭证、授权、会话、记忆分区和图投影，服务运行不再读写 SQLite。浏览器密钥解密仍需卷中的 memory.db.fernet。升级前按下方迁移说明处理原有账号。可信管理员可用 schema 末尾的查询遍历关系。直接访问数据库可看到所有用户和历史值。检索在应用内执行，单分区整体读取和写回，大文件与大量记录会受到数据库请求大小及内存限制，建议单副本运行。并发版本冲突返回 409，重新读取后重试。
 
+### Docker 模型配置
+
+启动、手工写入（`infer: none`）、读取、搜索和文档分块均可离线运行。以下为 Compose 配置示例，合并到现有 memory 服务。仓库的 Compose 已透传这些变量，也可直接在运行环境中设置。示例地址和模型名需替换，密钥由部署环境注入。
+
+```yaml
+services:
+  memory:
+    environment:
+      - MEMORY_MODEL_URL=https://gateway.example.com/v1
+      - MEMORY_MODEL_KEY
+      - MEMORY_MODEL=chat-example
+      - MEMORY_EMBED_MODEL=embedding-example
+```
+
+两个模型名独立开关，互不回退。共用一个基础地址与可选 Bearer 密钥，分别追加 `/chat/completions` 和 `/embeddings`。需要不同上游时可在网关按路由分发。仅配置地址或密钥不会启用模型。已启用的模型请求失败时返回 502 或标记文档任务失败。请仅向可信服务发送记忆和文档内容。修改后执行 `docker compose -f docker-compose.yml up -d --force-recreate`。
+
 默认离线运行，中英文规则抽取、BM25、词频余弦和一跳图召回。配置 MEMORY_MODEL_URL（含 /v1）、MEMORY_MODEL_KEY 和 MEMORY_MODEL 启用兼容 Chat Completions 的事实抽取、反思与回答。配置 MEMORY_EMBED_MODEL 启用 embeddings，查询时会把候选文本和查询发送给该服务。无模型时回答是带来源的摘录。MEMORY_JUDGE_PATTERN 启用单条文本写入的正则审核。
 
 ## 兼容范围和验证
@@ -231,3 +247,7 @@ uv run python migration.py --source "$MEMORY_DB" --apply
 ### 模型抽取容错
 
 系统从模型输出中识别唯一的 triples 数组，允许前后说明、Markdown 围栏、字符串中的换行和多余尾逗号。Pydantic 校验实体、属性、动作、关系、分类和时间。若输出截断、含多个候选或校验失败，重新发送原文及简短的格式错误提示。MEMORY_EXTRACTION_RETRIES 默认 1，范围 0 至 2，按每次抽取计算。重试可能增加模型费用和延迟。网络故障和调用方直接传入的 triples 不触发格式重试。最终失败返回 502，文档任务标记失败，日志仅记录尝试次数。有效的空数组仍沿用原文保存逻辑。
+
+### 可选的 Supabase 存储
+
+Docker 使用 Supabase 用户会话时设置 OCM_SUPABASE_MODE=native-auth、OCM_SUPABASE_URL 和 OCM_SUPABASE_PUBLISHABLE_KEY。参见[中文启动、同步与隔离说明](docs/spec_supabase.md)。默认存储不变。

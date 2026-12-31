@@ -9,3 +9,6 @@ data/
 *.fernet
 
 .quickstart.env.*
+
+.env.*
+.worktree/
