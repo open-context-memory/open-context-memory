@@ -7,6 +7,9 @@ services:
     volumes:
       - data:/data
     environment:
+      - OCM_SUPABASE_MODE
+      - OCM_SUPABASE_URL
+      - OCM_SUPABASE_PUBLISHABLE_KEY
       - SURREALDB_URL
       - SURREALDB_USER
       - SURREALDB_PASS

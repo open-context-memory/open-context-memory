@@ -121,7 +121,7 @@ def execute(state, method, path, p):
             if any(s != "/" and not state.get("scopes", {}).get(s) for s in group):
                 raise HTTPException(403, "Register scopes before use")
     if root == "documents" and method in ("POST", "PUT"):
-        p["_queue"] = True
+        p["_queue"] = not store.session_mode()
     handler = documents if root == "documents" else engine
     result = handler.handle(state, method, path, p)
     if (
@@ -244,7 +244,7 @@ def dispatch(identity, method, path, p, idem=None):
         raise HTTPException(400, "Idempotency key too long")
     with (
         reservation((user, ctx, idem) if idem else uuid.uuid4()),
-        store.partition(user, ctx) as state,
+        store.partition(user, ctx, session=getattr(identity, "session", None)) as state,
     ):
         if idem:
             digest = hashlib.sha256(
@@ -281,6 +281,15 @@ class Gate:
 
     async def __call__(self, scope, receive, send):
         if (
+            scope["type"] == "http"
+            and store.session_mode()
+            and scope["path"] != "/mcp"
+            and not scope["path"].startswith("/api/v1/")
+        ):
+            return await JSONResponse({"message": "API only"}, 404)(
+                scope, receive, send
+            )
+        if (
             scope["type"] != "http"
             or scope["path"] in ("/", "/device", "/api/v1/health")
             or scope["path"].startswith(
@@ -294,7 +303,19 @@ class Gate:
             if len(keys) != 1 or not keys[0].lower().startswith("bearer "):
                 raise HTTPException(401, "Unauthorized")
             token = keys[0][7:]
-            if token.startswith("at-"):
+            if store.session_mode():
+                spaces = headers.getlist("x-ocm-space")
+                if len(spaces) > 1:
+                    raise HTTPException(400, "Ambiguous space")
+                space = (
+                    (spaces or ["default"])[0]
+                    if scope["path"] == "/mcp"
+                    else (scope["path"].split("/")[3:4] or [""])[0]
+                )
+                user = await run_in_threadpool(store.session_user, token, space)
+                identity = OAuthIdentity((user, space, auth.MEMORY_SCOPES, "supabase"))
+                identity.session = token
+            elif token.startswith("at-"):
                 identity = OAuthIdentity(
                     await run_in_threadpool(
                         oauth_service.resolve, token, Request(scope)
@@ -318,7 +339,11 @@ class Gate:
             scope["identity"] = identity
         except HTTPException as e:
             headers = (
-                {"WWW-Authenticate": oauth_service.challenge(Request(scope))}
+                {
+                    "WWW-Authenticate": "Bearer"
+                    if store.session_mode()
+                    else oauth_service.challenge(Request(scope))
+                }
                 if e.status_code == 401
                 else {}
             )
@@ -333,6 +358,10 @@ mcp = make_mcp(dispatch)
 
 @asynccontextmanager
 async def lifespan(app):
+    if store.session_mode():
+        async with mcp.run():
+            yield
+        return
     async with mcp.run(), jobs.run():
         yield
 

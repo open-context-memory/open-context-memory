@@ -1,0 +1,1 @@
+-- Reserved local cleanup version. Fresh installations never create the demo table.
