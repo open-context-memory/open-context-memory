@@ -76,7 +76,7 @@ begin
     for entry in select value from jsonb_array_elements(changes || removals) loop
       if jsonb_typeof(entry) is distinct from 'object'
          or jsonb_typeof(entry->'collection') is distinct from 'string'
-         or entry->>'collection' not in ('sessions','documents','requests','scopes','traces','rows','judgements')
+         or entry->>'collection' not in ('sessions','documents','requests','scopes','vectors','enrichment','traces','rows','judgements')
          or jsonb_typeof(entry->'item') is distinct from 'string'
          or entry->>'item' !~ '^([0-9a-f]{64}(:[0-9]{1,10})?)?$' then
         raise invalid_parameter_value using message = 'Invalid record key';
@@ -89,7 +89,7 @@ begin
         raise invalid_parameter_value using message = 'Invalid change';
       end if;
       payload := (entry->>'content')::jsonb;
-      is_map := entry->>'collection' in ('sessions','documents','requests','scopes');
+      is_map := entry->>'collection' in ('sessions','documents','requests','scopes','vectors','enrichment');
       if entry->>'item' = '' then
         if entry->>'pos' <> '-1' or payload <> (case when is_map then '["map"]' else '["list"]' end)::jsonb then
           raise invalid_parameter_value using message = 'Invalid collection marker';

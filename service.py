@@ -3,6 +3,7 @@ import json
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import accounts
 import auth
 import documents
 import engine
+import enrichment
 import jobs
 import memory_browser
 import oauth_service
@@ -157,6 +159,7 @@ def execute(state, method, path, p):
     return result
 
 
+session_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="enrichment")
 active = set()
 lock = threading.Lock()
 
@@ -184,6 +187,10 @@ def required_permissions(method, path, params):
         root == "scopes" and method == "DELETE"
     ):
         return {"grant:manage"}
+    if path in {"/enrich", "/consolidate", "/elaborate", "/chat"} or (
+        path == "/reflect" and params.get("persist")
+    ):
+        return {"memory:read", "memory:write"}
     if method == "PUT":
         return {"memory:write", "memory:forget"}
     if method == "DELETE" or path in {"/forget", "/scopes/forget"}:
@@ -263,7 +270,46 @@ def dispatch(identity, method, path, p, idem=None):
                     raise HTTPException(409, "Idempotency conflict")
                 return result
         try:
-            result = execute(state, method, path, p)
+            if path == "/status" and method == "GET":
+                return enrichment.status(state)
+            if path == "/enrich" and method == "POST":
+                kind = p.get("kind")
+                engine.require(
+                    kind in (*enrichment.KINDS, "all"),
+                    "Select extract, embedding or all",
+                )
+                enrichment.schedule(
+                    state, explicit=enrichment.KINDS if kind == "all" else (kind,)
+                )
+                result = enrichment.status(state)
+            else:
+                before = (
+                    {
+                        i: r["source"].get("version")
+                        for i, r in enrichment.inventory(state)["embedding"].items()
+                    }
+                    if method != "GET"
+                    else set()
+                )
+                token = engine.durable.set(True)
+                try:
+                    result = execute(state, method, path, p)
+                finally:
+                    engine.durable.reset(token)
+                if (
+                    method != "GET"
+                    and not p.get("dryRun")
+                    and p.get("infer") != "preview"
+                ):
+                    enrichment.schedule(
+                        state,
+                        fresh={
+                            i
+                            for i, r in enrichment.inventory(state)["embedding"].items()
+                            if i not in before
+                            or before[i] != r["source"].get("version")
+                        },
+                    )
         except (TypeError, ValueError, AttributeError, IndexError, KeyError):
             raise HTTPException(400, "Malformed parameters") from None
         if method in ("DELETE", "PUT") or path in ("/forget", "/scopes/forget"):
@@ -272,7 +318,20 @@ def dispatch(identity, method, path, p, idem=None):
             state["traces"] = []
         if idem and isinstance(result, dict):
             state["requests"][idem] = [time.time() + 86400, digest, result]
-        return result
+    # The partition context has committed the source and jobs before any call.
+    if method != "GET" and (
+        path == "/enrich" or not enrichment.asynchronous() or store.session_mode()
+    ):
+        args = (user, ctx, getattr(identity, "session", None))
+        if enrichment.asynchronous() and store.session_mode():
+            if state.get("enrichment"):
+                session_workers.submit(enrichment.drain, *args)
+        elif not enrichment.asynchronous():
+            enrichment.drain(*args)
+            if path == "/enrich":
+                with store.partition(user, ctx, session=args[-1]) as state:
+                    return enrichment.status(state)
+    return result
 
 
 class Gate:

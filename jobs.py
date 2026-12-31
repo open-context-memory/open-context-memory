@@ -9,6 +9,8 @@ from fastapi import HTTPException
 
 import auth
 import documents
+import engine
+import enrichment
 import store
 
 log = logging.getLogger(__name__)
@@ -27,7 +29,11 @@ def process_one(user_id, context_id):
     if doc is None:
         return
     try:
-        rows = documents.process(doc)
+        token = engine.durable.set(True)
+        try:
+            rows = documents.process(doc)
+        finally:
+            engine.durable.reset(token)
     except (HTTPException, ValueError, TypeError, KeyError, IndexError) as exc:
         log.warning("Document ingestion failed (%s)", type(exc).__name__)
         doc.update(status="failed", error="Document processing failed")
@@ -47,6 +53,15 @@ def process_one(user_id, context_id):
                     return
                 state["documents"][doc["id"]] = doc
                 state.setdefault("rows", []).extend(rows)
+                fresh = [r["id"] for r in rows] + [
+                    f"{doc['id']}:{i}" for i in range(len(doc["chunks"]))
+                ]
+                for ident in fresh:
+                    if doc.get("consent"):
+                        state.setdefault("enrichment", {})["consent:" + ident] = doc[
+                            "consent"
+                        ].copy()
+                enrichment.schedule(state)
             return
         except HTTPException as exc:
             if exc.status_code != 409 or attempt == 2:
@@ -60,6 +75,7 @@ def scan():
         user_id, context_id = principal["user_id"], principal["context_id"]
         try:
             process_one(user_id, context_id)
+            enrichment.process_one(user_id, context_id)
         except (HTTPException, ValueError, KeyError, TypeError) as exc:
             log.warning("Document queue unavailable (%s)", type(exc).__name__)
 

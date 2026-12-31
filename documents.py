@@ -120,9 +120,25 @@ def _keywords(text):
 
 
 def _remove_derived(state, doc_id):
-    state["rows"] = [
-        row for row in state.get("rows", []) if row.get("documentId") != doc_id
-    ]
+    rows = state.get("rows", [])
+    removed = {
+        r["id"]
+        for r in rows
+        if r.get("documentId") == doc_id or doc_id in r["source"].get("documents", [])
+    }
+    while True:
+        more = {
+            r["id"]
+            for r in rows
+            if removed.intersection(r["source"].get("evidence", []))
+        } - removed
+        if not more:
+            break
+        removed.update(more)
+    turns = {r.get("turnId") for r in rows if r["id"] in removed}
+    for session in state.get("sessions", {}).values():
+        session["turns"] = [t for t in session["turns"] if t["id"] not in turns]
+    state["rows"] = [r for r in rows if r["id"] not in removed]
 
 
 def _upload(state, p, old=None):
@@ -196,6 +212,15 @@ def _upload(state, p, old=None):
     }
     if not all(isinstance(doc[key], str) for key in ("title", "source")):
         raise HTTPException(400, "Invalid title or source")
+    if p.get("_queue"):
+        import enrichment
+        import models
+
+        doc["consent"] = {
+            k: models.endpoint(k)
+            for k in ("extract", "embedding")
+            if models.version(k) and enrichment.automatic()
+        }
     rows = [] if p.get("_queue") else process(doc)
     if old:
         _remove_derived(state, old["id"])
