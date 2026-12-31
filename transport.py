@@ -25,6 +25,37 @@ K = {"type": "integer", "default": 10, "minimum": 1, "maximum": 50}
 FLAG = {"type": "boolean", "default": False}
 
 
+ENTITY = {
+    "type": "object",
+    "required": ["type", "name"],
+    "properties": {
+        "type": TEXT,
+        "name": TEXT,
+        "id": TEXT,
+        "aliases": STRINGS,
+        "attributes": {"type": "object", "propertyNames": TEXT},
+    },
+    "additionalProperties": False,
+}
+ENDPOINT = {
+    "oneOf": [
+        TEXT,
+        {
+            **ENTITY,
+            "properties": {
+                k: v for k, v in ENTITY["properties"].items() if k != "attributes"
+            },
+        },
+    ]
+}
+RELATION = {
+    "type": "object",
+    "required": ["from", "to", "label"],
+    "properties": {"from": ENDPOINT, "to": ENDPOINT, "label": TEXT},
+    "additionalProperties": False,
+}
+
+
 def tool(name, description, fields, *required, **rules):
     return types.Tool(
         name=name,
@@ -42,7 +73,7 @@ def tool(name, description, fields, *required, **rules):
 TOOLS = [
     tool(
         "remember",
-        "Store text or structured triples. Use preview to extract without saving.",
+        "Store text, triples, or entities and relations. Reference entities by id or unique name. Preview extracts text without saving.",
         {
             **WRITE,
             **LABELS,
@@ -55,6 +86,9 @@ TOOLS = [
             },
             "observed_at": {"type": "string", "format": "date-time"},
             "memory_category": {"enum": ["identity", "knowledge", "context"]},
+            "source": TEXT,
+            "entities": {"type": "array", "items": ENTITY, "minItems": 1},
+            "relations": {"type": "array", "items": RELATION, "minItems": 1},
             "triples": {
                 "type": "array",
                 "minItems": 1,
@@ -65,7 +99,11 @@ TOOLS = [
                         "entity": {
                             "type": "object",
                             "required": ["type", "name"],
-                            "properties": {"type": TEXT, "name": TEXT},
+                            "properties": {
+                                k: v
+                                for k, v in ENTITY["properties"].items()
+                                if k != "attributes"
+                            },
                         },
                         "key": TEXT,
                         "value": {},
@@ -78,10 +116,24 @@ TOOLS = [
         oneOf=[
             {
                 "required": ["text"],
+                "not": {
+                    "anyOf": [
+                        {"required": [key]}
+                        for key in ("entities", "relations", "triples")
+                    ]
+                },
                 "properties": {"infer": {"enum": ["none", "preview", "full"]}},
             },
             {
                 "required": ["infer", "triples"],
+                "not": {
+                    "anyOf": [{"required": [key]} for key in ("entities", "relations")]
+                },
+                "properties": {"infer": {"const": "triples"}},
+            },
+            {
+                "anyOf": [{"required": ["entities"]}, {"required": ["relations"]}],
+                "not": {"anyOf": [{"required": [key]} for key in ("text", "triples")]},
                 "properties": {"infer": {"const": "triples"}},
             },
         ],
@@ -110,9 +162,16 @@ TOOLS = [
     ),
     tool(
         "reflect",
-        "Find patterns across memories. Persist saves the result.",
-        {**READ, "persist": FLAG},
-        "query",
+        "Summarize matching memories, or consolidate related facts per entity. Persist saves results with evidence.",
+        {**READ, "persist": FLAG, "operation": {"enum": ["reflect", "consolidate"]}},
+        oneOf=[
+            {"required": ["query"], "properties": {"operation": {"const": "reflect"}}},
+            {
+                "required": ["operation"],
+                "properties": {"operation": {"const": "consolidate"}},
+                "not": {"required": ["query"]},
+            },
+        ],
     ),
     tool(
         "forget",
@@ -137,7 +196,7 @@ TOOLS = [
     tool(
         "inspect",
         "Look up entity:<type>/<name>, trace:<id> or document:<id>.",
-        {"ref": TEXT},
+        {"ref": TEXT, "lens": REGION},
         "ref",
     ),
 ]
@@ -152,7 +211,52 @@ POST = {
 }
 
 
+def structured_triples(params):
+    """Normalize the graph syntax without bypassing the normal facts dispatcher."""
+    triples = []
+    ids, names = {}, {}
+    for item in params.pop("entities", []):
+        entity = {k: v for k, v in item.items() if k != "attributes"}
+        if "id" in entity:
+            key = entity["id"].strip().casefold()
+            if key in ids:
+                raise HTTPException(422, "Duplicate entity id")
+            ids[key] = entity
+        for name in (entity["name"], *entity.get("aliases", [])):
+            key = name.strip().casefold()
+            names.setdefault(key, []).append(entity)
+        triples.append({"entity": entity})
+        for key, value in item.get("attributes", {}).items():
+            triples.append({"entity": entity, "key": key, "value": value})
+
+    def endpoint(value):
+        if isinstance(value, dict):
+            return value
+        key = value.strip().casefold()
+        if key in ids:
+            return ids[key]
+        matches = names.get(key, [])
+        if len(matches) != 1:
+            raise HTTPException(422, "Unknown or ambiguous endpoint. Use a unique id.")
+        return matches[0]
+
+    for edge in params.pop("relations", []):
+        triples.append(
+            {
+                "entity": endpoint(edge["from"]),
+                "key": edge["label"],
+                "target": endpoint(edge["to"]),
+            }
+        )
+    params.update(infer="triples", triples=triples)
+
+
 def route(name, params):
+    if name == "remember" and ("entities" in params or "relations" in params):
+        structured_triples(params)
+    if name == "reflect" and params.pop("operation", "reflect") == "consolidate":
+        params["dryRun"] = not params.pop("persist", False)
+        return "POST", "/consolidate"
     if name == "inspect":
         kind, _, ref = params.pop("ref").partition(":")
         roots = {"entity": "/entities/", "document": "/documents/", "trace": "/traces/"}

@@ -198,17 +198,30 @@ services:
       - MEMORY_MODEL_KEY
       - MEMORY_MODEL=chat-example
       - MEMORY_EMBED_MODEL=embedding-example
+      - MEMORY_EMBED_URL=https://embed.example.com/v1
+      - MEMORY_EMBED_KEY
 ```
 
-两个模型名独立开关，互不回退。共用一个基础地址与可选 Bearer 密钥，分别追加 `/chat/completions` 和 `/embeddings`。需要不同上游时可在网关按路由分发。仅配置地址或密钥不会启用模型。已启用的模型请求失败时返回 502 或标记文档任务失败。请仅向可信服务发送记忆和文档内容。修改后执行 `docker compose -f docker-compose.yml up -d --force-recreate`。
+v0.2.0 默认离线，支持中英文规则抽取、精确去重、BM25 与关系查询。可独立启用聊天模型和嵌入模型。原文与任务先提交，模型失败仍可检索。模型密钥仅在同一地址下兼容继承。参阅[四种配置与历史授权](docs/models.md)、[结构化 MCP 与来源](docs/graph.md)和[存储升级](docs/local-validation.md)。MEMORY_JUDGE_PATTERN 仍用于单条文本审核。
 
-默认离线运行，中英文规则抽取、BM25、词频余弦和一跳图召回。配置 MEMORY_MODEL_URL（含 /v1）、MEMORY_MODEL_KEY 和 MEMORY_MODEL 启用兼容 Chat Completions 的事实抽取、反思与回答。配置 MEMORY_EMBED_MODEL 启用 embeddings，查询时会把候选文本和查询发送给该服务。无模型时回答是带来源的摘录。MEMORY_JUDGE_PATTERN 启用单条文本写入的正则审核。
+### 升级到 v0.2.0
+
+先备份数据卷和数据库。使用 Supabase 会话认证时先审查和部署[配套 SQL](supabase/migrations/20261231204833_enrichment_maps.sql)。本项目只在本地验证了迁移。以下命令适用于已配置的 Compose 实例，沿用原项目目录和数据卷。
+
+```sh
+export OCM_IMAGE=ghcr.io/open-context-memory/open-context-memory:v0.2.0
+docker compose -f docker-compose.yml pull memory
+docker compose -f docker-compose.yml up -d memory
+docker compose -f docker-compose.yml exec -e OCM_TOKEN memory ocm --context quickstart status
+```
+
+最后一条命令需要在本地安全设置 OCM_TOKEN，并将 quickstart 换成实际上下文。历史补全会外发资料，只有在同意发送到对应端点后才执行 enrich。
 
 ## 兼容范围和验证
 
 | 范围 | 实现与差异 |
 |---|---|
-| 记忆与检索 | 支持 facts、批量、会话、query、context、chat、lookup、实体历史和邻域。评分和冲突规则独立实现，未复现四层路由、重排序、完整时态和推理策略。SSE 在生成完成后分帧。 |
+| 记忆与检索 | 支持 facts、批量、会话、query、context、chat、lookup、实体历史和邻域。评分和冲突规则独立实现，未复现四层路由、完整时态和推理策略。SSE 在生成完成后分帧。 |
 | 文档 | 异步分块、抽取、关键词、原文、查询和替换。关键词使用文本匹配，hybrid_graph 回退到 hybrid。队列按用户轮询，单进程串行处理。 |
 | 维护 | 支持追踪、审核、遗忘、过期和衰减等操作。审计仅覆盖部分成功请求。清除按词匹配并清空该分区追踪，不保证清除所有语义相关数据及备份。先用 dryRun。 |
 | 权限 | 用户分区、三档角色与 OAuth/API Key 权限。未实现跨主体委托、任意路径授权、Cloud 控制台或 gRPC。按路径的细粒度授权会拒绝。幂等缓存针对数据接口，密钥管理除外，删除时会失效。 |
@@ -246,7 +259,7 @@ uv run python migration.py --source "$MEMORY_DB" --apply
 
 ### 模型抽取容错
 
-系统从模型输出中识别唯一的 triples 数组，允许前后说明、Markdown 围栏、字符串中的换行和多余尾逗号。Pydantic 校验实体、属性、动作、关系、分类和时间。若输出截断、含多个候选或校验失败，重新发送原文及简短的格式错误提示。MEMORY_EXTRACTION_RETRIES 默认 1，范围 0 至 2，按每次抽取计算。重试可能增加模型费用和延迟。网络故障和调用方直接传入的 triples 不触发格式重试。最终失败返回 502，文档任务标记失败，日志仅记录尝试次数。有效的空数组仍沿用原文保存逻辑。
+系统从模型输出中识别唯一的 triples 数组，允许前后说明、Markdown 围栏、字符串中的换行和多余尾逗号。Pydantic 校验实体、属性、动作、关系、分类和时间。若输出截断、含多个候选或校验失败，重新发送原文及简短的格式错误提示。MEMORY_EXTRACTION_RETRIES 默认 1，范围 0 至 2，按每次抽取计算。重试可能增加模型费用和延迟。网络故障和调用方直接传入的 triples 不触发格式重试。格式重试耗尽后由持久任务按配置重试，最终失败可在 status 查看，日志仅记录尝试次数。有效的空数组仍沿用原文保存逻辑。
 
 ### 可选的 Supabase 存储
 

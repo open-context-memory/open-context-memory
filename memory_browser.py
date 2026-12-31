@@ -187,4 +187,7 @@ def retire(identifier: str, uid: str = Depends(_owner)):
                 count += 1
         # Stored responses to earlier idempotent requests may contain the old row.
         state["requests"] = {}
+        import enrichment
+
+        enrichment.schedule(state)
         return {"deleted": count}

@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import service
+import store
 import supabase_local
 
 
@@ -119,6 +120,16 @@ def check_sessions(db, app, uid, a, b):
     assert app.get("/account/me", headers=a).status_code == 404
     key = "auth:" + uid + ":lab"
     verify_write_gate(db, a, key)
+    # Exercise the stricter authenticated RPC independently of local compatibility mode.
+    token = a["Authorization"].removeprefix("Bearer ")
+    with store.partition(uid, "lab", session=token) as state:
+        row_id = state["rows"][0]["id"]
+        state["vectors"] = {row_id: {"version": "test", "vector": [1.0, 0.0]}}
+        state["enrichment"] = {row_id: {"attempts": 1}}
+    with store.partition(uid, "lab", session=token) as state:
+        assert state["vectors"][row_id]["vector"] == [1.0, 0.0]
+        assert state["enrichment"][row_id]["attempts"] == 1
+        del state["vectors"], state["enrichment"]
     params = {"tenant": "eq." + key}
     assert db.get(records, headers=a, params=params).json()
     denied = {**a, "X-OCM-Space": "blocked"}
@@ -215,6 +226,8 @@ def verify_write_gate(db, headers, tenant):
     for change in (
         bad,
         {**bad, "collection": "unknown"},
+        {**bad, "collection": "vectors", "content": '["id", [0]]'},
+        {**bad, "collection": "enrichment", "content": '["id", false]'},
         {**bad, "item": "invalid"},
         {**bad, "content": "{}", "tenant": "other"},
     ):
