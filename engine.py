@@ -23,7 +23,9 @@ from pydantic import (
     model_validator,
 )
 
+import memory_schema as ms
 import models
+import schema_registry as registry
 from common import clauses, page, visible
 
 durable = ContextVar("durable", default=False)
@@ -324,7 +326,8 @@ def snapshot(rows, p, history=False):
     result = []
     for r in sorted(rows, key=lambda x: x["createdAt"]):
         if (
-            r["writtenAt"] > system
+            (r.get("schema") and r.get("status") != "active")
+            or r["writtenAt"] > system
             or r.get("forgottenAt", "~") <= system
             or r["createdAt"] > known
         ):
@@ -407,6 +410,11 @@ def ingest(state, p):
                         p.get("_source"),
                         p.get("metadata"),
                         p.get("memory_category"),
+                        *(
+                            [p.get("schema"), p.get("subject")]
+                            if "schema" in p or "subject" in p
+                            else []
+                        ),
                     ],
                     sort_keys=True,
                 ).encode()
@@ -417,8 +425,19 @@ def ingest(state, p):
                     and not old.get("forgottenAt")
                     and old.get("sessionId") in state["sessions"]
                 ):
+                    related = [
+                        r
+                        for r in state["rows"]
+                        if r.get("schema")
+                        and r.get("turnId") == old["turnId"]
+                        and not r.get("forgottenAt")
+                    ]
+                    # Explicitly repeating an earlier preference after a correction is a new observation.
+                    if any(ms.status(r) in ("superseded", "expired") for r in related):
+                        break
                     return {
                         "mode": mode,
+                        "records": [ms._public(r) for r in related],
                         "sessionId": old["sessionId"],
                         "turnId": old["turnId"],
                         "deduplicated": True,
@@ -441,6 +460,10 @@ def ingest(state, p):
         common["documentId"] = doc
     else:
         common.update(sessionId=sid, turnId=tid)
+    if p.get("schema"):
+        common["schemaHint"] = p["schema"]
+    if p.get("subject"):
+        common["subjectHint"] = p["subject"]
     if fingerprint:
         common["fingerprint"] = fingerprint
     if origin:
@@ -463,6 +486,8 @@ def ingest(state, p):
         common["enhanced"] = True
     elif durable.get():
         common["extractable"] = mode == "full"
+        if mode == "full" and not doc:
+            common["schemaEligible"] = True
     result = {"mode": mode, "sessionId": sid, "turnId": tid}
     diff = {
         k: []
@@ -651,6 +676,12 @@ def ingest(state, p):
     if mode != "none":
         result["extraction"] = diff
     if preview:
+        from schema_classifier import classify
+
+        if not any("candidates" in item for item in diff["uncertainties"]):
+            result["candidates"] = classify(
+                text, hint=p.get("schema"), subject=p.get("subject")
+            )
         return dict(result, preview=diff)
     if not doc and not p.get("_derived") and not origin:
         s["turns"].append(
@@ -661,6 +692,35 @@ def ingest(state, p):
                 "id"
             ]
     state["rows"].extend(pending)
+    if (
+        mode == "full"
+        and not origin
+        and not doc
+        and not p.get("_derived")
+        and (durable.get() or "schema" in p)
+    ):
+        from schema_classifier import classify
+
+        candidates = classify(text, hint=p.get("schema"), subject=p.get("subject"))
+        if any("candidates" in item for item in diff["uncertainties"]):
+            candidates = [c for c in candidates if c["subject"] == "person/self"]
+        if p.get("role", "user") != "user":
+            candidates = [dict(c, explicit=False) for c in candidates]
+        if candidates:
+            source = dict(
+                common["source"], sessionId=sid, evidence=[r["id"] for r in pending]
+            )
+            result["records"] = [
+                ms._public(r)
+                for r in ms.ingest_candidates(
+                    state,
+                    candidates,
+                    source=source,
+                    scopes=scopes,
+                    observed_at=ts,
+                    labels=common["labels"],
+                )
+            ]
     return result
 
 
@@ -676,7 +736,14 @@ def cosine(a, b):
 
 def recall(state, p, rows):
     start = time.monotonic()
-    query = required(p, "query")
+    if "subject" in p:
+        ms._subject(p["subject"])
+    if "where" in p:
+        require(isinstance(p["where"], dict), "Expected field filters", 422)
+    listing_typed = "query" not in p and any(
+        p.get(k) for k in ("schema", "subject", "where")
+    )
+    query = "" if listing_typed else required(p, "query")
     mode = p.get("mode", "hybrid")
     k = p.get("k", 10)
     require(
@@ -686,6 +753,11 @@ def recall(state, p, rows):
         "Invalid mode or k",
     )
     include = p.get("include") or ["facts", "passages"]
+    if any(k in p for k in ("schema", "subject", "where")):
+        if "schema" in p:
+            registry.get(state, p["schema"])
+        rows = [r for r in rows if r.get("schema") and ms.matches(r, p)]
+        include = ["facts"]
     pool = [r for r in rows if r["kind"] != "uncertainty"] if "facts" in include else []
     if "passages" in include:
         for doc in state.get("documents", {}).values():
@@ -719,7 +791,11 @@ def recall(state, p, rows):
     counts = [tokens(r.get("documentTitle", "") + " " + r["text"]) for r in pool]
     freq = Counter(w for c in counts for w in c)
     avg = sum(map(Counter.total, counts)) / (len(pool) or 1) or 1
-    indexed = models.candidates(state, pool) if mode in ("vector", "hybrid") else {}
+    indexed = (
+        models.candidates(state, pool)
+        if not listing_typed and mode in ("vector", "hybrid")
+        else {}
+    )
     query_vector = None
     if indexed:
         try:
@@ -737,6 +813,12 @@ def recall(state, p, rows):
             for name in [r["name"], *r.get("aliases", [])]
         )
     }
+    seeds.update(
+        r["subject"]
+        for r in rows
+        if r.get("schema")
+        and r["subject"].split("/")[-1].casefold() in query.casefold()
+    )
     neighbours = {
         r["target"] for r in rows if r["kind"] == "relation" and r["entity"] in seeds
     }
@@ -773,6 +855,8 @@ def recall(state, p, rows):
             "graph": graph,
             "hybrid": bm + max(0, vec) + graph,
         }[mode]
+        if listing_typed:
+            score = 1.0
         if score <= 0:
             continue
         if rerank:
@@ -787,6 +871,11 @@ def recall(state, p, rows):
                 "documentTitle",
                 "documentId",
                 "positionPercent",
+                "schema",
+                "schemaVersion",
+                "subject",
+                "data",
+                "confidence",
                 "role",
             )
             if a in r
@@ -861,6 +950,12 @@ def synthesize(state, path, p, rows):
         )
         rows = snapshot(state["rows"], p)
     result = recall(state, p, rows)
+    if path == "/context" and any(
+        k in p for k in ("purpose", "token_budget", "subject", "schema", "where")
+    ):
+        from context_builder import build
+
+        return build(state, p, rows, result)
     if path == "/query":
         return result
     hits = result["hits"]
@@ -1183,7 +1278,25 @@ def handle(state, method, path, p):
     records = state.setdefault("rows", [])
     judges = state.setdefault("judgements", [])
     parts = path.strip("/").split("/")
+    if parts[0] in ("schemas", "records"):
+        return ms.handle(state, method, path, p)
     if method == "POST" and path == "/facts":
+        if "data" in p:
+            return ms.handle(state, "POST", "/records", p)
+        if "schema" in p or "subject" in p:
+            require(
+                p.get("infer", "full") in ("full", "preview") and "text" in p,
+                "Use text or data with schema",
+                422,
+            )
+            if "schema" in p:
+                require(
+                    registry.get(state, p["schema"])["builtin"],
+                    "Provide data for custom schemas",
+                    422,
+                )
+            if "subject" in p:
+                ms._subject(p["subject"])
         pattern = os.getenv("MEMORY_JUDGE_PATTERN")
         if pattern and p.get("infer", "full") in ("full", "none"):
             text = required(p, "text")
@@ -1266,6 +1379,32 @@ def handle(state, method, path, p):
             return {"context": "\n".join(t["content"] for t in s["turns"])}
         raise HTTPException(404, "Unknown route")
     rows = snapshot(records, p)
+    if parts[0] in ("entities", "profile", "state", "fsck", "lookup"):
+        # Typed records may refer to an entity without a separate legacy entity row.
+        # Project nodes only for graph reads so deletion leaves no phantom subjects.
+        nodes = {(r["entity"], str(r["scopes"])) for r in rows if r["kind"] == "entity"}
+        for row in list(rows):
+            if not row.get("schema"):
+                continue
+            for ref_id in [row["subject"], row.get("target")]:
+                if not ref_id or (ref_id, str(row["scopes"])) in nodes:
+                    continue
+                nodes.add((ref_id, str(row["scopes"])))
+                typ, name = ref_id.split("/", 1)
+                rows.append(
+                    {
+                        "id": row["id"],
+                        "kind": "entity",
+                        "entity": ref_id,
+                        "name": name,
+                        "entityType": typ,
+                        "text": name,
+                        "scopes": row["scopes"],
+                        "importance": row["importance"],
+                        "createdAt": row["createdAt"],
+                        "source": row["source"],
+                    }
+                )
     if method == "GET" and parts[0] != "judgements":
         return browse(
             snapshot(records, p, True) if parts[3:4] == ["history"] else rows, p, parts
@@ -1324,11 +1463,36 @@ def handle(state, method, path, p):
             ingest(state, {"text": j["text"], "scopes": j["scopes"]})
         return j
     require(method == "POST", "Unknown route", 404)
+    if path == "/reflect":
+        required(p, "query")
     if path in ("/query", "/context", "/chat", "/reflect"):
         return synthesize(state, path, p, rows)
     if path == "/lookup":
         return lookup(state, rows, p)
     if path == "/forget":
+        if any(k in p for k in ("schema", "subject", "where", "record_id")):
+            require(not p.get("purge"), "Typed forget only supports soft deletion", 422)
+            require(
+                p.get("record_id")
+                or (
+                    p.get("schema")
+                    and (p.get("where") or p.get("subject") or p.get("query"))
+                ),
+                "Specify record_id or schema and a selector",
+                422,
+            )
+            targets = [
+                r
+                for r in ms._rows(state)
+                if eligible(r, p)
+                and ms.matches(r, p)
+                and ("record_id" not in p or r["id"] == p["record_id"])
+                and (
+                    "query" not in p
+                    or required(p, "query").casefold() in r["text"].casefold()
+                )
+            ]
+            return ms.forget(state, targets, p.get("dryRun", False))
         return forget(state, p)
     if parts[0] == "uncertainty" and parts[2:] == ["resolve"]:
         u = next(
@@ -1394,6 +1558,8 @@ def handle(state, method, path, p):
             n += 1
         return {"updated": n}
     if path in ("/consolidate", "/elaborate"):
+        if any(k in p for k in ("schema", "subject", "where")):
+            rows = [r for r in rows if r.get("schema") and ms.matches(r, p)]
         groups = defaultdict(list)
         for r in rows:
             if r["kind"] in ("attribute", "relation", "action"):

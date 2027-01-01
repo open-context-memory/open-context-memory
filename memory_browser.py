@@ -1,4 +1,4 @@
-"""Cookie-authenticated, read-only projection and exact record retirement."""
+"""Cookie-authenticated personal memory browser and schema editor."""
 
 from collections import defaultdict
 
@@ -8,7 +8,7 @@ import accounts
 import auth
 import engine
 import store
-from common import page
+from common import clauses, page
 
 router = APIRouter(prefix="/account/memories", dependencies=[Depends(accounts.guard)])
 KINDS = {"attribute", "relation", "action", "entity", "memory_chunk", "uncertainty"}
@@ -18,8 +18,12 @@ def _owner(request: Request):
     with auth._connect() as db:
         uid = accounts._uid(db, request)
         _, allowed = accounts._browser_key(db, uid)
-        verb = "memory:forget" if request.method == "DELETE" else "memory:read"
-        if verb not in allowed:
+        required = {"memory:read"}
+        if request.method == "DELETE":
+            required.add("memory:forget")
+        elif request.method == "POST":
+            required.add("memory:write")
+        if not required <= allowed:
             raise HTTPException(403, "当前账号无此权限")
         return uid
 
@@ -71,7 +75,7 @@ def _original(state, row):
 
 def _locate(rows, identifier):
     for row in rows:
-        if row["id"] == identifier:
+        if row["id"] == identifier and not row.get("schema"):
             return row
     raise HTTPException(404, "未找到记忆")
 
@@ -85,7 +89,8 @@ def _older(state, row):
         if r["id"] == row["id"]:
             break
         if (
-            r["kind"] == row["kind"]
+            not r.get("schema")
+            and r["kind"] == row["kind"]
             and r["entity"] == row["entity"]
             and r.get("key") == row.get("key")
             and r["scopes"] == row["scopes"]
@@ -109,7 +114,7 @@ def memories(
     with store.partition(uid, accounts.CONTEXT) as state:
         matches = []
         for row in engine.snapshot(state.get("rows", []), {}):
-            if kind and row["kind"] != kind:
+            if row.get("schema") or (kind and row["kind"] != kind):
                 continue
             item = _summary(state, row)
             if query and not any(
@@ -130,6 +135,107 @@ def memories(
         return {"items": items, "page": meta}
 
 
+def _studio(uid, method, path, data):
+    import enrichment
+    import memory_schema
+
+    with store.partition(uid, accounts.CONTEXT) as state:
+        for group in clauses(data.get("scopes")):
+            if any(s != "/" and not state.get("scopes", {}).get(s) for s in group):
+                raise HTTPException(403, "请先注册作用域")
+        # Only the cookie-authenticated owner with write access can approve.
+        result = memory_schema.handle(
+            state, method, path, data, trusted=method == "POST"
+        )
+        if method == "GET" and path == "/schemas":
+            result["scopes"] = sorted(
+                name
+                for name, active in state.get("scopes", {}).items()
+                if active and name != "/"
+            )
+        if method != "GET":
+            state["requests"] = {}
+            enrichment.schedule(state)
+        return result
+
+
+@router.get("/schemas")
+def schemas(uid: str = Depends(_owner)):
+    return _studio(uid, "GET", "/schemas", {})
+
+
+@router.post("/schemas")
+def install(body: dict, uid: str = Depends(_owner)):
+    return _studio(uid, "POST", "/schemas", {"definition": body.get("definition")})
+
+
+@router.get("/records")
+def records(request: Request, uid: str = Depends(_owner)):
+    params = {
+        key: value
+        for key, value in request.query_params.items()
+        if key in {"schema", "subject", "status", "q", "limit", "cursor"}
+    }
+    return _studio(uid, "GET", "/records", params)
+
+
+@router.get("/graph")
+def graph(
+    uid: str = Depends(_owner),
+    entity: str = "",
+    q: str = "",
+    limit: int = 25,
+    cursor: str = "",
+):
+    """Include both incoming and outgoing edges, before paging or text filtering."""
+    import memory_schema
+
+    with store.partition(uid, accounts.CONTEXT) as state:
+        edges = [
+            row
+            for row in state.get("rows", [])
+            if row.get("schema") == "relationship"
+            and not row.get("forgottenAt")
+            and memory_schema.status(row) == "active"
+        ]
+        nodes = sorted(
+            {name for row in edges for name in (row["subject"], row["data"]["target"])}
+        )
+        if entity:
+            edges = [
+                row
+                for row in edges
+                if entity in (row["subject"], row["data"]["target"])
+            ]
+        params = {"q": q, "cursor": cursor, "limit": limit, "entity": entity}
+        result = memory_schema.handle({"rows": edges}, "GET", "/records", params)
+        return {**result, "nodes": nodes}
+
+
+@router.post("/records")
+def create_record(body: dict, uid: str = Depends(_owner)):
+    if body.keys() - {"schema", "schema_version", "subject", "data", "scopes"}:
+        raise HTTPException(400, "不支持的记忆字段")
+    return _studio(uid, "POST", "/records", body)
+
+
+@router.get("/records/{identifier}")
+def record(identifier: str, uid: str = Depends(_owner)):
+    return _studio(uid, "GET", "/records/" + identifier, {})
+
+
+@router.post("/records/{identifier}")
+def review(identifier: str, body: dict, uid: str = Depends(_owner)):
+    if body.keys() - {"action", "data", "expected_current_id"}:
+        raise HTTPException(400, "不支持的操作字段")
+    return _studio(uid, "POST", "/records/" + identifier, body)
+
+
+@router.delete("/records/{identifier}")
+def forget_record(identifier: str, uid: str = Depends(_owner)):
+    return _studio(uid, "DELETE", "/records/" + identifier, {})
+
+
 @router.get("/{identifier}")
 def memory(identifier: str, uid: str = Depends(_owner)):
     with store.partition(uid, accounts.CONTEXT) as state:
@@ -139,7 +245,8 @@ def memory(identifier: str, uid: str = Depends(_owner)):
         relations = [
             {"from": r["entity"], "label": r["label"], "to": r["target"]}
             for r in rows
-            if r["kind"] == "relation"
+            if not r.get("schema")
+            and r["kind"] == "relation"
             and r["scopes"] == row["scopes"]
             and (r["entity"] in related or r["target"] in related)
         ]

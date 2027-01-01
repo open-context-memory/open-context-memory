@@ -1,0 +1,64 @@
+#studio-nav,.studio-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#studio-nav{margin:16px 0 18px;border-bottom:1px solid #352c4a}
+#studio-nav button{padding:12px 15px;color:#bcb5cc;border-bottom:2px solid transparent}
+#studio-nav button:hover{color:#fff}
+#studio-nav [aria-pressed=true]{color:#d9c8ff;border-color:#ae89ff}
+.studio-primary,#schema-create,#schema-import{padding:10px 16px;border-radius:10px;color:white;background:#7444df;font-weight:550;font-size:14px}
+#schema-import{background:#2e2546;color:#d9ccff}
+.studio-primary:hover,#schema-create:hover{background:#8958ed}
+.studio-toolbar{margin-bottom:16px}
+#studio input,#studio select,#studio-dialog :is(input,select,textarea){font:inherit;line-height:1.5;width:100%;color:#f0ebff;background:#17151f;border:1px solid #453b5b;border-radius:10px;padding:10px 13px;min-height:42px}
+#studio select{width:auto;max-width:32%}
+#studio-dialog :disabled{opacity:.72}
+#studio :focus-visible,#studio-dialog :focus-visible{outline:2px solid #a581ff;outline-offset:2px}
+#studio-count{margin-left:auto;font-size:13px;color:#aba3bc}
+#studio-message:not(:empty){margin:8px 0 16px;color:#cdb8ff}
+#studio-message p{margin:0}
+#studio-more{margin:10px auto;padding:8px}
+#studio-detail{margin:0;padding:24px;position:sticky;top:20px;max-height:calc(100svh - 40px);overflow:auto;scrollbar-color:#514462 transparent}
+#studio-detail h2{margin:10px 0 18px;font-size:22px}
+#studio-detail h3{font-size:15px;margin:24px 0 12px}
+#studio-detail p{font-size:14px;text-align:left;margin:10px 0}
+#studio-detail .warning,#studio-list :is(.pending,.conflict){color:#ffc598}
+#studio-list .active{color:#7fdfbd}
+#studio-detail dl{display:grid;grid-template-columns:28% 1fr;gap:12px;border-top:1px solid #332b45;padding-top:16px;font-size:14px;line-height:1.6}
+#studio-detail dt{color:#aea5c2}
+#studio-detail dd{margin:0;white-space:pre-wrap}
+#studio-detail ol{padding-left:18px}
+#studio-detail li{padding-left:4px;margin:10px 0;color:#e2daef}
+#studio-detail .actions{flex-wrap:wrap;gap:8px 16px}
+#studio-detail summary{cursor:pointer;color:#bd9ffd}
+#studio-detail pre{white-space:pre-wrap;font-size:13px;background:#0f0d17;border-radius:8px;padding:14px}
+#studio-dialog{width:min(520px,94vw);max-height:92dvh;overflow:auto}
+#studio-dialog #editor-fields{display:block}
+#studio-dialog label{display:block}
+#studio-dialog :is(input,select,textarea){display:block;margin-top:6px;height:auto}
+#studio-dialog textarea{resize:vertical}
+#studio-dialog textarea[rows="14"]{font:13px/1.55 ui-monospace,monospace}
+#studio-dialog #editor-error{margin:14px 0;font-size:14px}
+#studio-dialog small{display:block;margin-top:15px;color:#bfb8d3}
+.graph-edge{display:grid;grid-template-columns:1fr minmax(22%,auto) 1fr;gap:4px;align-items:center;text-align:center}
+.graph-edge span{font-weight:550;font-size:13px;background:#2a2241;padding:10px 6px;border:1px solid #7250bc;border-radius:18px;overflow-wrap:anywhere}
+.graph-edge span:first-child{background:#5636a6}
+#studio .graph-edge small{color:#d1c3ef;white-space:normal;overflow-wrap:anywhere}
+.graph-edge small:after{content:'▶';display:block;background:linear-gradient(#aa89ef,#aa89ef) left center / calc(100% - 6px) 1px no-repeat;text-align:right;font-size:10px;color:#aa89ef}
+@media(max-width:800px){
+  .memory-heading{gap:6px;flex-wrap:wrap}
+  .memory-heading code{font-size:11px;padding:5px 8px}
+  .memory-heading .studio-primary{padding:10px}
+  #studio-nav{gap:0;justify-content:space-between}
+  #studio-nav button{font-size:13px;padding:11px 6px}
+  #studio input{flex:1 1 100%}
+  #studio select{max-width:42%;font-size:13px;padding:9px 6px}
+  #studio .memory-grid:has(#studio-detail:not([hidden])) aside{display:none}
+  #studio-detail{position:static;max-height:none;padding:16px;scroll-margin-top:10px}
+  #studio-detail .back{margin-bottom:15px}
+  .reading #studio-nav{display:none}
+  #studio-dialog{padding:18px}
+}
+@media(min-width:801px){#studio-detail .back{display:none}}
+@media(max-width:480px){
+  #studio-nav{display:grid;grid-template-columns:repeat(3,1fr)}
+  .memory-heading code{display:none}
+  #studio-count{font-size:11px}
+}

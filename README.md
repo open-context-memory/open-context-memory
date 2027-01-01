@@ -172,6 +172,16 @@ curl -fsS -H "Authorization: Bearer $SURREAL_MEMORY_API_KEY" -F file=@README.md 
 
 POST /keys/{name}/rotate 返回新 key，旧键不能再发起请求。DELETE /keys/{name} 撤销。停机使用 docker compose down，保留 data 卷。升级前停机备份卷和外部数据库，回滚时恢复相同版本代码和对应快照。不要删除 data 卷，使用 SurrealDB 时密钥映射也在此卷。更改存储后端不会迁移旧记忆。
 
+## Memory Schema
+
+v0.3.0 内置个人档案、偏好、事实、关系、事件、决策、指令和工作记忆。自然语言可自动分类，也可以直接把下面的参数传给 MCP 的 `remember` 或 REST 的 `POST /facts`：
+
+```json
+{"schema":"preference","subject":"person/self","data":{"domain":"communication","key":"language","value":"zh-CN"}}
+```
+
+再用 `recall` 传入 `{"schema":"preference"}` 查看生效偏好。网页可以确认推断、处理冲突和管理模板。[完整接口、任务上下文及模板示例](docs/memory-schema.md)。
+
 ## 客户端
 
 Python 安装 surrealdb[memory] 后按 [sdk_smoke.py](sdk_smoke.py) 的 connect() 使用三个变量。直接执行脚本会启动独立临时测试服务。MCP 使用 Streamable HTTP，URL 为 SURREAL_MEMORY_URL 后接 /mcp，Authorization 为 Bearer 加空格和 SURREAL_MEMORY_API_KEY。Context 由键确定，显式 context_id 必须匹配。若客户端不支持变量替换，请在客户端安全配置中填入实际值。示例适用于支持 env 插值的客户端。
@@ -180,7 +190,7 @@ Python 安装 surrealdb[memory] 后按 [sdk_smoke.py](sdk_smoke.py) 的 connect(
 {"mcpServers":{"memory":{"type":"http","url":"${env:SURREAL_MEMORY_URL}/mcp","headers":{"Authorization":"Bearer ${env:SURREAL_MEMORY_API_KEY}"}}}}
 ```
 
-工具包括 remember、recall、context、reflect、forget、upload、inspect。先 POST /scopes 提交 {"path":"org/team"}，写入带 scopes，读取带 lens。范围仅作分区内过滤，不能用于隔离互不信任的用户。文件通过 multipart 或 MCP bytes_base64 上传，支持 UTF-8 文本、HTML、PDF 文本层、DOCX、PPTX、ODT，最大 8 MiB。轮询 GET /documents/{id} 或 inspect 的 document: 加返回的 id，状态为 queued、ready 或 failed。失败可 PUT 替换。无 OCR。
+工具包括 schemas、remember、recall、context、reflect、forget、upload、inspect。先 POST /scopes 提交 {"path":"org/team"}，写入带 scopes，读取带 lens。范围仅作分区内过滤，不能用于隔离互不信任的用户。文件通过 multipart 或 MCP bytes_base64 上传，支持 UTF-8 文本、HTML、PDF 文本层、DOCX、PPTX、ODT，最大 8 MiB。轮询 GET /documents/{id} 或 inspect 的 document: 加返回的 id，状态为 queued、ready 或 failed。失败可 PUT 替换。无 OCR。
 
 ## 数据库和模型
 
@@ -202,14 +212,14 @@ services:
       - MEMORY_EMBED_KEY
 ```
 
-v0.2.0 默认离线，支持中英文规则抽取、精确去重、BM25 与关系查询。可独立启用聊天模型和嵌入模型。原文与任务先提交，模型失败仍可检索。模型密钥仅在同一地址下兼容继承。参阅[四种配置与历史授权](docs/models.md)、[结构化 MCP 与来源](docs/graph.md)和[存储升级](docs/local-validation.md)。MEMORY_JUDGE_PATTERN 仍用于单条文本审核。
+v0.3.0 默认离线，支持中英文规则抽取、精确去重、BM25 与关系查询。可独立启用聊天模型和嵌入模型。原文与任务先提交，模型失败仍可检索。模型密钥仅在同一地址下兼容继承。参阅[四种配置与历史授权](docs/models.md)、[结构化 MCP 与来源](docs/graph.md)和[存储升级](docs/local-validation.md)。MEMORY_JUDGE_PATTERN 仍用于单条文本审核。
 
-### 升级到 v0.2.0
+### 升级到 v0.3.0
 
-先备份数据卷和数据库。使用 Supabase 会话认证时先审查和部署[配套 SQL](supabase/migrations/20261231204833_enrichment_maps.sql)。本项目只在本地验证了迁移。以下命令适用于已配置的 Compose 实例，沿用原项目目录和数据卷。
+先备份数据卷和数据库。使用 Supabase 会话认证时先审查和部署[配套 SQL](supabase/migrations/20270101112331_memory_schemas.sql)。本项目只在本地验证了迁移。以下命令适用于已配置的 Compose 实例，沿用原项目目录和数据卷。
 
 ```sh
-export OCM_IMAGE=ghcr.io/open-context-memory/open-context-memory:v0.2.0
+export OCM_IMAGE=ghcr.io/open-context-memory/open-context-memory:v0.3.0
 docker compose -f docker-compose.yml pull memory
 docker compose -f docker-compose.yml up -d memory
 docker compose -f docker-compose.yml exec -e OCM_TOKEN memory ocm --context quickstart status

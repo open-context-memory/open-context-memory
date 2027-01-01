@@ -61,6 +61,7 @@ def test_streamable_http(rpc):
     tools = send("tools/list", {})["result"]["tools"]
     assert {t["name"] for t in tools} == {
         "remember",
+        "schemas",
         "recall",
         "reflect",
         "context",

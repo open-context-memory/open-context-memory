@@ -19,8 +19,12 @@ trap 'supabase stop' EXIT
 test "$(docker port supabase_kong_ocm-local-dev 8000/tcp)" = 127.0.0.1:54321
 test "$(docker port supabase_db_ocm-local-dev 5432/tcp)" = 127.0.0.1:54322
 supabase migration up
-env -i HOME="$HOME" PATH="$PATH" TEST_LOCAL_SUPABASE=1 uv run --frozen pytest -q test_legacy_upgrade.py test_supabase.py test_supabase_auth.py --tb=no
+env -i HOME="$HOME" PATH="$PATH" TEST_LOCAL_SUPABASE=1 uv run --frozen pytest -q test_legacy_upgrade.py test_supabase.py test_supabase_auth.py test_schema_supabase.py --tb=no
 )
 ```
 
 升级验证时，先用旧版迁移启动本地栈并写入合成记录，再引入新迁移并运行 `supabase migration up`。分别比对 `memory_versions.revision` 与 `memory_records` 的位置和内容。本次基线为 `f059e27`，迁移前后的测试分区均为第 17 版，列表标记与中文记录保持原位。回归测试还验证了旧版会话和原文检索、新集合的写入与删除、错误值拒绝、跨用户和空间隔离、并发版本冲突及会话撤销。
+
+## v0.3.0 自定义模板
+
+内置模板以代码提供，模板记录仍使用 rows。自定义定义随 schemas 映射按用户和 Context 持久化。SQLite、SurrealDB 和快照模式沿用原分区。Supabase 原生会话部署请先备份，按时间顺序执行缺失的迁移，最后审查并应用 [memory_schemas](../supabase/migrations/20270101112331_memory_schemas.sql)。该函数仅增加 schemas 集合及映射判定。升级后不要混用会丢弃未知集合的旧写入器。回退时恢复配套数据库和密钥备份。

@@ -195,6 +195,7 @@ function confirmAction(title, detail, action, available, selected, callback) {
 function tab(name) {
   revision++;
   clearMemories();
+  studio.reset();
   for (const id of ['keys','memories','apps']) {
     el(id+'-tab').setAttribute('aria-pressed',String(name===id));
     el((id==='keys'?'key':id)+'-panel').hidden=name!==id;
@@ -205,6 +206,7 @@ function tab(name) {
   if (name==='apps') loadApps();
   if (name==='memories') {
     el('memory-context').textContent=accountState.context;
+    studio.start();
     loadMemories();
   }
 }
@@ -517,7 +519,7 @@ search.oninput=()=>{
   timer=setTimeout(()=>loadMemories(),250);
 };
 more.onclick=()=>loadMemories(true);
-el('memory-refresh').onclick=()=>loadMemories();
+el('memory-refresh').onclick=()=>studio.refresh();
 el('memory-back').onclick=()=>{
   memories.classList.remove('reading');
   selected?.focus();
