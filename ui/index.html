@@ -7,6 +7,8 @@
 <title>Open Context Memory</title>
 <link rel="stylesheet" href="/ui/style.css">
 <script defer src="/ui/app.js"></script>
+<link rel="stylesheet" href="/ui/studio.css">
+<script defer src="/ui/studio.js"></script>
 </head>
 <body>
 <header>
@@ -46,9 +48,38 @@
 <button class="primary" id="rotate"><i data-icon="rotate"></i>轮换 API Key</button>
 </div>
 <div id="memories-panel" hidden>
-  <div class="memory-heading"><h1>我的记忆</h1><code id="memory-context"></code>
+  <div class="memory-heading"><h1>记忆中心</h1><code id="memory-context"></code>
     <button id="memory-refresh" aria-label="刷新记忆"><i data-icon="rotate"></i>刷新</button>
+    <button class="studio-primary" id="create-record">＋ 新建记忆</button>
   </div>
+  <div id="studio-nav" role="group" aria-label="记忆视图">
+    <button aria-pressed="true" data-mode="raw">记录浏览</button>
+    <button aria-pressed="false" data-mode="records">模板记忆</button>
+    <button aria-pressed="false" data-mode="pending">待确认</button>
+    <button aria-pressed="false" data-mode="conflict">冲突</button>
+    <button aria-pressed="false" data-mode="graph">关系图谱</button>
+    <button aria-pressed="false" data-mode="catalog">模板库</button>
+  </div>
+  <section id="studio" hidden>
+    <div class="studio-toolbar">
+      <input type="search" id="record-search" aria-label="搜索模板记忆" placeholder="搜索内容或主体…" maxlength="256" autocomplete="off">
+      <select id="record-schema" aria-label="筛选记忆模板"></select>
+      <select id="graph-node" hidden aria-label="查看实体的一跳关系"></select>
+      <select id="record-status" aria-label="筛选状态"></select>
+      <button id="schema-create" hidden>新建模板</button>
+      <button id="schema-import" hidden>导入 JSON</button>
+      <small id="studio-count"></small>
+    </div>
+    <div id="studio-message" role="status"></div>
+    <div class="memory-grid">
+      <aside aria-label="模板列表">
+        <div id="studio-list"></div>
+        <button id="studio-more" hidden>加载更多</button>
+      </aside>
+      <article id="studio-detail" hidden aria-label="内容详情"></article>
+    </div>
+  </section>
+  <div id="legacy">
   <div class="field" id="memory-search-field">
     <i data-icon="search"></i>
     <input id="memory-search" type="search" aria-label="搜索记忆" placeholder="搜索记忆、实体或来源…" maxlength="256" autocomplete="off">
@@ -65,6 +96,7 @@
       <button id="memory-more" hidden>加载更多</button>
     </aside>
     <article id="memory-detail" aria-label="记忆详情" tabindex="-1" hidden></article>
+  </div>
   </div>
 </div>
 <div id="apps-panel" hidden>
@@ -100,5 +132,13 @@
 <h2 id="dialog-title"></h2><p id="dialog-copy"></p>
 <fieldset id="dialog-scopes"><legend>选择权限</legend></fieldset>
 <div class="actions"><button id="cancel" autofocus>取消</button><button id="accept"></button></div>
+</dialog>
+<dialog id="studio-dialog" aria-labelledby="editor-title">
+  <form id="studio-form">
+    <h2 id="editor-title"></h2>
+    <div id="editor-fields"></div>
+    <p role="alert" class="danger" id="editor-error"></p>
+    <div class="actions"><button type="button" id="editor-cancel">取消</button><button id="editor-save" type="submit" class="studio-primary">保存</button></div>
+  </form>
 </dialog>
 </body></html>
