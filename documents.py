@@ -143,6 +143,17 @@ def _remove_derived(state, doc_id):
 
 def _upload(state, p, old=None):
     docs = state["documents"]
+    schemas = p.get("schemas", (old or {}).get("schemas"))
+    if schemas is not None:
+        import schema_registry
+
+        if not isinstance(schemas, list) or len(schemas) > 32:
+            raise HTTPException(422, "Expected a schema allowlist")
+        for name in schemas:
+            if not schema_registry.get(state, name)["builtin"]:
+                raise HTTPException(
+                    422, "Document extraction requires built-in schemas"
+                )
     raw = p.get("file")
     if raw is None and isinstance(p.get("bytes_base64"), str):
         try:
@@ -167,14 +178,19 @@ def _upload(state, p, old=None):
     digest = "blake3:" + blake3(raw).hexdigest()
     if not old:
         for doc in docs.values():
-            if not doc.get("forgottenAt") and (
-                doc["contentHash"],
-                doc["scopes"],
-                doc["labels"],
-            ) == (
-                digest,
-                scopes,
-                labels,
+            if (
+                not doc.get("forgottenAt")
+                and doc.get("schemas") == schemas
+                and (
+                    doc["contentHash"],
+                    doc["scopes"],
+                    doc["labels"],
+                )
+                == (
+                    digest,
+                    scopes,
+                    labels,
+                )
             ):
                 return _receipt(doc, True)
 
@@ -195,6 +211,7 @@ def _upload(state, p, old=None):
         "id": old["id"] if old else "doc:" + uuid.uuid4().hex,
         "version": old["version"] + 1 if old else 1,
         "status": "queued",
+        "schemaEligible": True,
         "contentHash": digest,
         "filename": filename,
         "title": p.get("title") or (old or {}).get("title", filename),
@@ -210,6 +227,8 @@ def _upload(state, p, old=None):
         "chunks": [],
         "keywords": [],
     }
+    if schemas is not None:
+        doc["schemas"] = schemas
     if not all(isinstance(doc[key], str) for key in ("title", "source")):
         raise HTTPException(400, "Invalid title or source")
     if p.get("_queue"):
@@ -255,6 +274,28 @@ def process(doc):
                 },
             )
     doc.update(status="ready", chunks=chunks, keywords=_keywords(text))
+    import memory_schema
+    from schema_classifier import classify
+
+    for position, chunk in enumerate(chunks):
+        candidates = [
+            dict(c, explicit=False)
+            for c in classify(chunk)
+            if "schemas" not in doc or c["schema"] in doc["schemas"]
+        ]
+        memory_schema.ingest_candidates(
+            pending,
+            candidates,
+            source={
+                "kind": "document",
+                "id": doc["id"],
+                "version": doc["version"],
+                "chunk": position,
+            },
+            scopes=doc["scopes"],
+            observed_at=doc["observedAt"],
+            labels=doc["labels"],
+        )
     return pending["rows"]
 
 

@@ -20,6 +20,7 @@ import engine
 import enrichment
 import jobs
 import memory_browser
+import memory_schema
 import oauth_service
 import store
 from common import clauses, page, visible
@@ -124,6 +125,10 @@ def execute(state, method, path, p):
                 raise HTTPException(403, "Register scopes before use")
     if root == "documents" and method in ("POST", "PUT"):
         p["_queue"] = not store.session_mode()
+    if root in ("records", "schemas"):
+        return memory_schema.handle(
+            state, method, path, p, manager=p.pop("_schema_manager", False)
+        )
     handler = documents if root == "documents" else engine
     result = handler.handle(state, method, path, p)
     if (
@@ -240,9 +245,15 @@ def dispatch(identity, method, path, p, idem=None):
             raise HTTPException(403, "OAuth cannot manage credentials")
         return auth.handle(identity, method, path, p)
     missing = required_permissions(method, path, p) - granted
+    if root == "schemas" and method != "GET":
+        missing |= {"grant:manage"} - granted
+    if root == "records" and path != "/records" and method == "POST":
+        missing |= {"memory:read", "memory:write"} - granted
     if missing:
         raise HTTPException(403, "Missing permission: " + " ".join(sorted(missing)))
     p = {k: v for k, v in p.items() if not k.startswith("_")}
+    if root == "records" and method == "POST" and path != "/records":
+        p["_schema_manager"] = "grant:manage" in granted
     if "scope" in p and "scopes" not in p:
         p["scopes"] = p.pop("scope")
     if method == "GET":
@@ -300,6 +311,7 @@ def dispatch(identity, method, path, p, idem=None):
                     method != "GET"
                     and not p.get("dryRun")
                     and p.get("infer") != "preview"
+                    and path != "/records/backfill"
                 ):
                     enrichment.schedule(
                         state,
@@ -312,7 +324,11 @@ def dispatch(identity, method, path, p, idem=None):
                     )
         except (TypeError, ValueError, AttributeError, IndexError, KeyError):
             raise HTTPException(400, "Malformed parameters") from None
-        if method in ("DELETE", "PUT") or path in ("/forget", "/scopes/forget"):
+        if (
+            method in ("DELETE", "PUT")
+            or path in ("/forget", "/scopes/forget")
+            or (method == "POST" and path.startswith("/records/"))
+        ):
             state["requests"] = {}
         if path == "/forget" and p.get("purge") and not p.get("dryRun"):
             state["traces"] = []
@@ -435,7 +451,7 @@ UI = Path(__file__).with_name("ui")
 
 @app.get("/ui/{asset}")
 async def assets(asset: str):
-    if asset not in {"app.js", "style.css", "memory.svg"}:
+    if asset not in {"app.js", "style.css", "memory.svg", "studio.js", "studio.css"}:
         raise HTTPException(404, "Unknown asset")
     return FileResponse(UI / asset, headers={"Cache-Control": "no-cache"})
 

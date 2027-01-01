@@ -65,6 +65,8 @@ def _projection(key, rows):
     nodes = {}
     graph = {"attributes": [], "relations": []}
     for row in rows:
+        if row.get("schema") and row.get("status") != "active":
+            continue
         kind = row.get("kind")
         if kind not in ("entity", "attribute", "relation") or row.get("forgottenAt"):
             continue

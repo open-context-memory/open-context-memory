@@ -8,7 +8,9 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 import engine
+import memory_schema
 import models
+import schema_classifier
 import store
 
 KINDS = ("extract", "embedding")
@@ -62,6 +64,11 @@ def inventory(state):
             blocked.add(key)
         if row.get("forgottenAt"):
             continue
+        if row.get("schema"):
+            # Typed records derive from sources, never start another extraction.
+            if memory_schema.status(row) == "active":
+                rows[row["id"]] = row
+            continue
         rows[row["id"]] = row
         if key and not row.get("enhanced"):
             origins.setdefault(key, row)
@@ -84,6 +91,7 @@ def inventory(state):
                 "text": text,
                 "documentId": doc["id"],
                 "kind": "chunk",
+                "schemaEligible": doc.get("schemaEligible", False),
                 "scopes": doc["scopes"],
                 "labels": doc.get("labels", []),
                 "createdAt": doc["observedAt"],
@@ -203,11 +211,53 @@ def apply(state, row, triples):
             kept.append(item)
             seen.add(key)
     rows[start:] = kept
+    if row.get("schemaEligible") and kept:
+        _classify_derived(state, row, kept)
     # Only inherit permissions already granted for this source.
     consent = state["enrichment"]["consent:" + row["id"]]
-    for item in kept:
+    for item in rows[start:]:
+        if item.get("schema") and memory_schema.status(item) != "active":
+            continue
         state["enrichment"]["consent:" + item["id"]] = consent.copy()
-    schedule(state, derived={item["id"] for item in kept})
+    schedule(state, derived={item["id"] for item in rows[start:]})
+
+
+def _classify_derived(state, row, kept):
+    doc = state.get("documents", {}).get(row.get("documentId"), {})
+    candidates = schema_classifier.from_model(
+        kept, hint=row.get("schemaHint"), subject=row.get("subjectHint")
+    )
+    # A document chunk or a turn may already have offline candidates (including
+    # pending or rejected ones). Do not create duplicates with different evidence.
+    prior = [
+        record
+        for record in state["rows"]
+        if record.get("schema")
+        and record["source"].get("id") == row["source"]["id"]
+        and record["source"].get("chunk") == row["source"].get("chunk")
+    ]
+    candidates = [
+        c
+        for c in candidates
+        if ("schemas" not in doc or c["schema"] in doc["schemas"])
+        and not any(
+            all(existing[k] == c[k] for k in ("schema", "data", "subject"))
+            for existing in prior
+        )
+    ]
+    if not candidates:
+        return
+    source = dict(row["source"], inferred=True, evidence=[row["id"]])
+    if row.get("sessionId"):
+        source["sessionId"] = row["sessionId"]
+    memory_schema.ingest_candidates(
+        state,
+        candidates,
+        source=source,
+        scopes=row["scopes"],
+        observed_at=row["createdAt"],
+        labels=row.get("labels", []),
+    )
 
 
 def process_one(user, ctx, session=None):

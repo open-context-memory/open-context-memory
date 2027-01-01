@@ -20,6 +20,7 @@ STRINGS = {"type": "array", "items": TEXT, "minItems": 1}
 REGION = {"anyOf": [TEXT, STRINGS, {"type": "array", "items": STRINGS, "minItems": 1}]}
 WRITE = {"scope": REGION, "scopes": REGION}
 READ = {"lens": REGION, "query": TEXT}
+FILTER = {"schema": TEXT, "subject": TEXT, "where": {"type": "object"}}
 LABELS = {"labels": {"type": "array", "items": TEXT}}
 K = {"type": "integer", "default": 10, "minimum": 1, "maximum": 50}
 FLAG = {"type": "boolean", "default": False}
@@ -72,12 +73,25 @@ def tool(name, description, fields, *required, **rules):
 
 TOOLS = [
     tool(
+        "schemas",
+        "List schemas, get a version by name, or install a custom definition as an administrator.",
+        {
+            "name": TEXT,
+            "version": {"type": "integer", "minimum": 1},
+            "definition": {"type": "object"},
+        },
+    ),
+    tool(
         "remember",
-        "Store text, triples, or entities and relations. Reference entities by id or unique name. Preview extracts text without saving.",
+        "Store text (optionally hint schema/subject), schema + data, triples, or entities and relations. Reference entities by id or unique name. Preview extracts text without saving.",
         {
             **WRITE,
             **LABELS,
             "text": TEXT,
+            "schema": TEXT,
+            "subject": TEXT,
+            "schema_version": {"type": "integer", "minimum": 1},
+            "data": {"type": "object"},
             "session_id": TEXT,
             "infer": {
                 "type": "string",
@@ -115,11 +129,26 @@ TOOLS = [
         },
         oneOf=[
             {
+                "required": ["schema", "data"],
+                "not": {
+                    "anyOf": [
+                        {"required": [k]}
+                        for k in ("text", "entities", "relations", "triples", "infer")
+                    ]
+                },
+            },
+            {
                 "required": ["text"],
                 "not": {
                     "anyOf": [
                         {"required": [key]}
-                        for key in ("entities", "relations", "triples")
+                        for key in (
+                            "entities",
+                            "relations",
+                            "triples",
+                            "data",
+                            "schema_version",
+                        )
                     ]
                 },
                 "properties": {"infer": {"enum": ["none", "preview", "full"]}},
@@ -127,22 +156,45 @@ TOOLS = [
             {
                 "required": ["infer", "triples"],
                 "not": {
-                    "anyOf": [{"required": [key]} for key in ("entities", "relations")]
+                    "anyOf": [
+                        {"required": [key]}
+                        for key in (
+                            "entities",
+                            "relations",
+                            "schema",
+                            "data",
+                            "subject",
+                            "schema_version",
+                        )
+                    ]
                 },
                 "properties": {"infer": {"const": "triples"}},
             },
             {
                 "anyOf": [{"required": ["entities"]}, {"required": ["relations"]}],
-                "not": {"anyOf": [{"required": [key]} for key in ("text", "triples")]},
+                "not": {
+                    "anyOf": [
+                        {"required": [key]}
+                        for key in (
+                            "text",
+                            "triples",
+                            "schema",
+                            "data",
+                            "subject",
+                            "schema_version",
+                        )
+                    ]
+                },
                 "properties": {"infer": {"const": "triples"}},
             },
         ],
     ),
     tool(
         "recall",
-        "Rank relevant facts and document passages.",
+        "Rank facts and document passages, or list active records by schema, subject and exact field filters (where).",
         {
             **READ,
+            **FILTER,
             **LABELS,
             "k": K,
             "mode": {
@@ -152,18 +204,31 @@ TOOLS = [
             "asOf": TEXT,
             "atInstant": TEXT,
         },
-        "query",
+        anyOf=[{"required": [key]} for key in ("query", "schema", "subject")],
     ),
     tool(
         "context",
         "Build a markdown prompt from matching memories.",
-        {**READ, **LABELS, "k": K},
+        {
+            **READ,
+            **LABELS,
+            **FILTER,
+            "k": K,
+            "purpose": TEXT,
+            "include_defaults": FLAG,
+            "token_budget": {"type": "integer", "minimum": 1, "maximum": 100000},
+        },
         "query",
     ),
     tool(
         "reflect",
         "Summarize matching memories, or consolidate related facts per entity. Persist saves results with evidence.",
-        {**READ, "persist": FLAG, "operation": {"enum": ["reflect", "consolidate"]}},
+        {
+            **READ,
+            **FILTER,
+            "persist": FLAG,
+            "operation": {"enum": ["reflect", "consolidate"]},
+        },
         oneOf=[
             {"required": ["query"], "properties": {"operation": {"const": "reflect"}}},
             {
@@ -176,8 +241,8 @@ TOOLS = [
     tool(
         "forget",
         "Forget matched memories. Purge irreversibly erases history.",
-        {**READ, "purge": FLAG},
-        "query",
+        {**READ, **FILTER, "purge": FLAG, "dryRun": FLAG, "record_id": TEXT},
+        anyOf=[{"required": [k]} for k in ("query", "schema", "record_id")],
     ),
     tool(
         "upload",
@@ -190,12 +255,13 @@ TOOLS = [
             "mime_type": TEXT,
             "filename": TEXT,
             "bytes_base64": TEXT,
+            "schemas": {"type": "array", "items": TEXT, "maxItems": 32},
         },
         "bytes_base64",
     ),
     tool(
         "inspect",
-        "Look up entity:<type>/<name>, trace:<id> or document:<id>.",
+        "Look up record:<id>, schema:<name>, entity:<type>/<name>, trace:<id> or document:<id>.",
         {"ref": TEXT, "lens": REGION},
         "ref",
     ),
@@ -252,6 +318,17 @@ def structured_triples(params):
 
 
 def route(name, params):
+    if name == "schemas":
+        if "definition" in params:
+            if len(params) != 1:
+                raise HTTPException(422, "Expected only definition")
+            return "POST", "/schemas"
+        if "name" in params:
+            key = params.pop("name")
+            if "/" in key:
+                raise HTTPException(422, "Invalid schema name")
+            return "GET", "/schemas/" + key
+        return "GET", "/schemas"
     if name == "remember" and ("entities" in params or "relations" in params):
         structured_triples(params)
     if name == "reflect" and params.pop("operation", "reflect") == "consolidate":
@@ -259,7 +336,15 @@ def route(name, params):
         return "POST", "/consolidate"
     if name == "inspect":
         kind, _, ref = params.pop("ref").partition(":")
-        roots = {"entity": "/entities/", "document": "/documents/", "trace": "/traces/"}
+        roots = {
+            "record": "/records/record:",
+            "schema": "/schemas/",
+            "entity": "/entities/",
+            "document": "/documents/",
+            "trace": "/traces/",
+        }
+        if kind == "record":
+            ref = ref.removeprefix("record:")
         parts = ref.split("/")
         if (
             kind not in roots
@@ -281,7 +366,7 @@ def route(name, params):
 
 
 def output(name, data):
-    if name == "inspect":
+    if name in ("inspect", "schemas"):
         return data
     result = {re.sub(r"([A-Z])", r"_\1", k).lower(): v for k, v in data.items()}
     if name == "remember":

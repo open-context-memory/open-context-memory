@@ -24,3 +24,7 @@
 !models.py
 !enrichment.py
 !ocm.py
+!memory_schema.py
+!schema_registry.py
+!schema_classifier.py
+!context_builder.py
